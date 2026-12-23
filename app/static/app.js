@@ -20,9 +20,6 @@ const extensionInput = document.getElementById("extensionInput");
 const protectedKeywordsInput = document.getElementById("protectedKeywordsInput");
 const analyzeBtn = document.getElementById("analyzeBtn");
 const organizeBtn = document.getElementById("organizeBtn");
-const deleteBtn = document.getElementById("deleteBtn");
-const selectAll = document.getElementById("selectAll");
-const deleteMode = document.getElementById("deleteMode");
 const candidateTable = document.getElementById("candidateTable");
 const logList = document.getElementById("logList");
 const healthDot = document.getElementById("healthDot");
@@ -33,14 +30,14 @@ const progressTime = document.getElementById("progressTime");
 const progressBar = document.getElementById("progressBar");
 const progressProcessed = document.getElementById("progressProcessed");
 const progressRemaining = document.getElementById("progressRemaining");
-const progressCandidates = document.getElementById("progressCandidates");
+const progressCandidates = document.getElementById("progressMatches");
 const progressFile = document.getElementById("progressFile");
 const pauseAnalyzeBtn = document.getElementById("pauseAnalyzeBtn");
 const stopAnalyzeBtn = document.getElementById("stopAnalyzeBtn");
 
 const metrics = {
   videos: document.getElementById("metricVideos"),
-  candidates: document.getElementById("metricCandidates"),
+  candidates: document.getElementById("metricMatches"),
   organize: document.getElementById("metricOrganize"),
   candidateSize: document.getElementById("metricCandidateSize"),
   protected: document.getElementById("metricProtected"),
@@ -55,33 +52,33 @@ const translations = {
     "health.unavailable": "本地服务不可用",
     "nav.subtitle": "本地整理工具",
     "nav.source": "目录与规则",
-    "nav.results": "候选审核",
+    "nav.results": "筛选结果",
     "nav.activity": "操作记录",
-    "nav.modeLabel": "默认模式",
-    "nav.safeMode": "先回收后删除",
-    "section.scanTitle": "清理任务",
-    "section.scanSubtitle": "先分析候选，再回收处理。",
+    "nav.modeLabel": "当前模式",
+    "nav.safeMode": "只读预演",
+    "section.scanTitle": "录像查询",
+    "section.scanSubtitle": "按文件属性筛选或预览归档，原片保持不变。",
     "section.policy": "策略",
     "section.rules": "筛选规则",
     "section.scope": "范围",
     "field.folder": "视频目录",
     "field.folderPlaceholder": "/Volumes/NAS/监控视频/卧室",
-    "field.policy": "清理策略",
+    "field.policy": "筛选策略",
     "field.granularity": "整理粒度",
     "field.extensions": "视频格式",
-    "field.protectedKeywords": "保护关键词",
+    "field.protectedKeywords": "附加保护关键词",
+    "field.protectedHint": "用逗号分隔。内置保护词始终生效。",
     "button.browse": "选择目录",
     "button.openFolder": "打开目录",
     "button.analyze": "分析目录",
-    "button.organize": "按年月日整理",
+    "button.organize": "预览归档",
     "button.pause": "暂停",
     "button.resume": "继续",
     "button.stop": "停止",
-    "button.processSelected": "处理选中项",
-    "preset.balanced": "均衡清理",
+    "preset.balanced": "均衡筛选",
     "preset.careful": "家庭谨慎",
     "preset.storage": "空间优先",
-    "preset.archive": "只归档整理",
+    "preset.archive": "只预览归档",
     "preset.custom": "自定义",
     "rule.size": "按大小筛选",
     "rule.empty": "空文件",
@@ -98,7 +95,7 @@ const translations = {
     "progress.ready": "准备分析",
     "progress.processed": "已分析",
     "progress.remaining": "剩余",
-    "progress.candidates": "候选",
+    "progress.candidates": "匹配",
     "progress.waitingStart": "等待开始",
     "phase.queued": "等待分析",
     "phase.collecting": "正在统计视频",
@@ -114,18 +111,15 @@ const translations = {
     "file.paused": "等待继续",
     "file.waiting": "等待文件",
     "metric.videos": "视频总数",
-    "metric.candidates": "候选删除",
+    "metric.candidates": "匹配数量",
     "metric.organize": "待整理文件",
-    "metric.candidateSize": "候选体积",
+    "metric.candidateSize": "匹配体积",
     "metric.protected": "受保护",
     "metric.formats": "格式种类",
-    "panel.candidatesTitle": "候选视频",
-    "panel.candidatesDesc": "命中筛选规则的视频会先列在这里，由你决定后续处理。",
+    "panel.candidatesTitle": "匹配视频",
+    "panel.candidatesDesc": "匹配结果仅供查询。实际操作需另行冻结并授权批次，详见 docs/guides/batches.md。",
     "panel.logTitle": "操作记录",
-    "panel.logDesc": "每次整理、分析、删除都会留下简要回执。",
-    "action.selectAll": "全选当前列表",
-    "deleteMode.recycle": "移动到回收目录",
-    "deleteMode.delete": "永久删除",
+    "panel.logDesc": "记录本次查询和归档预演。",
     "table.file": "文件",
     "table.formatDevice": "格式/设备",
     "table.size": "大小",
@@ -138,24 +132,18 @@ const translations = {
     "log.waiting": "等待操作",
     "log.needAnalyzeFolder": "请先输入要处理的视频目录",
     "log.analyzeStarted": "分析任务已启动",
-    "log.analyzeDone": "分析完成：共 {video_count} 个视频，命中 {candidate_count} 个候选项。",
+    "log.analyzeDone": "分析完成：共 {video_count} 个视频，命中 {match_count} 个匹配项。",
     "log.analyzeFailed": "分析失败",
-    "log.analyzeStopped": "分析已停止：已分析 {processed}/{total} 个视频，当前命中 {candidate_count} 个候选项。",
+    "log.reconnecting": "连接中断，正在重连原分析任务。",
+    "log.analyzeStopped": "分析已停止：已分析 {processed}/{total} 个视频，当前命中 {match_count} 个匹配项。",
     "log.pauseRequested": "分析已请求暂停，当前视频处理完后会停住。",
     "log.resumed": "分析已继续。",
     "log.stopRequested": "分析已请求停止，当前视频处理完后结束。",
     "log.needOrganizeFolder": "请先输入要整理的视频目录",
-    "log.organizeDone": "整理完成：移动 {moved_count} 个文件，跳过 {skipped_count} 个已在目标目录的文件。",
+    "log.organizeDone": "归档预演完成，计划 {planned_count} 个，跳过 {skipped_count} 个，冲突 {conflict_count} 个。未移动文件。",
     "log.folderPicked": "已选择目录：{folder}",
     "log.needFolderToOpen": "请先输入或选择视频目录",
     "log.folderOpened": "已打开目录：{folder}",
-    "log.needFolderAndAnalysis": "请先输入目录并完成分析",
-    "log.needSelectedVideos": "请先勾选要处理的视频",
-    "log.processDone": "处理完成：{mode} {deleted_count} 个，跳过 {skipped_count} 个。",
-    "confirm.organize": "整理会把视频移动到当前设置的归档目录。确定要继续吗？",
-    "confirm.delete": "确定要{mode}这 {count} 个视频吗？",
-    "mode.delete": "永久删除",
-    "mode.recycle": "移动到回收目录",
     "device.generic": "通用",
     "error.requestFailed": "请求失败",
   },
@@ -166,29 +154,29 @@ const translations = {
     "health.unavailable": "Local service unavailable",
     "nav.subtitle": "Local cleanup tool",
     "nav.source": "Source & Rules",
-    "nav.results": "Review Queue",
+    "nav.results": "Search Results",
     "nav.activity": "Activity",
-    "nav.modeLabel": "Default mode",
-    "nav.safeMode": "Recycle before delete",
-    "section.scanTitle": "Cleanup Job",
-    "section.scanSubtitle": "Analyze candidates before moving anything.",
+    "nav.modeLabel": "Current mode",
+    "nav.safeMode": "Read-only preview",
+    "section.scanTitle": "Recording Search",
+    "section.scanSubtitle": "Filter recordings or preview archiving without changing files.",
     "section.policy": "Policy",
     "section.rules": "Filters",
     "section.scope": "Scope",
     "field.folder": "Video Folder",
     "field.folderPlaceholder": "/Volumes/NAS/Surveillance/Bedroom",
-    "field.policy": "Cleanup Policy",
+    "field.policy": "Filter Preset",
     "field.granularity": "Archive By",
     "field.extensions": "Video Formats",
-    "field.protectedKeywords": "Protected Keywords",
+    "field.protectedKeywords": "Additional Protected Keywords",
+    "field.protectedHint": "Separate with commas. Built-in protections always apply.",
     "button.browse": "Choose Folder",
     "button.openFolder": "Open Folder",
     "button.analyze": "Analyze Folder",
-    "button.organize": "Archive Videos",
+    "button.organize": "Preview Archive",
     "button.pause": "Pause",
     "button.resume": "Resume",
     "button.stop": "Stop",
-    "button.processSelected": "Process Selected",
     "preset.balanced": "Balanced",
     "preset.careful": "Careful Home",
     "preset.storage": "Storage First",
@@ -209,7 +197,7 @@ const translations = {
     "progress.ready": "Ready to analyze",
     "progress.processed": "Processed",
     "progress.remaining": "Remaining",
-    "progress.candidates": "Candidates",
+    "progress.candidates": "Matches",
     "progress.waitingStart": "Waiting to start",
     "phase.queued": "Queued",
     "phase.collecting": "Counting videos",
@@ -225,18 +213,15 @@ const translations = {
     "file.paused": "Waiting to resume",
     "file.waiting": "Waiting for file",
     "metric.videos": "Total Videos",
-    "metric.candidates": "Candidates",
+    "metric.candidates": "Matches",
     "metric.organize": "Need Archive",
-    "metric.candidateSize": "Candidate Size",
+    "metric.candidateSize": "Matched Size",
     "metric.protected": "Protected",
     "metric.formats": "Formats",
-    "panel.candidatesTitle": "Candidate Videos",
-    "panel.candidatesDesc": "Videos that match cleanup rules appear here for review before action.",
+    "panel.candidatesTitle": "Matching Videos",
+    "panel.candidatesDesc": "Read-only results. File operations need a separately approved frozen batch. See docs/guides/batches.md.",
     "panel.logTitle": "Activity Log",
-    "panel.logDesc": "Analysis, archive, and cleanup actions leave a short receipt here.",
-    "action.selectAll": "Select Current List",
-    "deleteMode.recycle": "Move to Recycle Folder",
-    "deleteMode.delete": "Delete Permanently",
+    "panel.logDesc": "Analysis and archive previews for this session.",
     "table.file": "File",
     "table.formatDevice": "Format / Device",
     "table.size": "Size",
@@ -249,24 +234,18 @@ const translations = {
     "log.waiting": "Waiting for action",
     "log.needAnalyzeFolder": "Enter a video folder first",
     "log.analyzeStarted": "Analysis started",
-    "log.analyzeDone": "Analysis complete: {video_count} videos, {candidate_count} candidates.",
+    "log.analyzeDone": "Analysis complete: {video_count} videos, {match_count} matches.",
     "log.analyzeFailed": "Analysis failed",
-    "log.analyzeStopped": "Analysis stopped: processed {processed}/{total} videos, {candidate_count} candidates so far.",
+    "log.reconnecting": "Connection lost. Reconnecting to the same job.",
+    "log.analyzeStopped": "Analysis stopped: processed {processed}/{total} videos, {match_count} matches so far.",
     "log.pauseRequested": "Pause requested; analysis will pause after the current video.",
     "log.resumed": "Analysis resumed.",
     "log.stopRequested": "Stop requested; analysis will finish the current video and stop.",
     "log.needOrganizeFolder": "Enter a video folder to archive",
-    "log.organizeDone": "Archive complete: moved {moved_count} files, skipped {skipped_count} already in place.",
+    "log.organizeDone": "Archive preview complete. Planned {planned_count}, skipped {skipped_count}, conflicts {conflict_count}. No files moved.",
     "log.folderPicked": "Selected folder: {folder}",
     "log.needFolderToOpen": "Enter or choose a video folder first",
     "log.folderOpened": "Opened folder: {folder}",
-    "log.needFolderAndAnalysis": "Enter a folder and finish analysis first",
-    "log.needSelectedVideos": "Select videos to process first",
-    "log.processDone": "Done: {mode} {deleted_count}, skipped {skipped_count}.",
-    "confirm.organize": "Archiving will move videos into the currently selected archive folders. Continue?",
-    "confirm.delete": "Are you sure you want to {mode} {count} videos?",
-    "mode.delete": "permanently delete",
-    "mode.recycle": "move to the recycle folder",
     "device.generic": "Generic",
     "error.requestFailed": "Request failed",
   },
@@ -321,24 +300,6 @@ const commonExtensions = [
   ".ts",
   ".vob",
   ".webm",
-].join(", ");
-
-const defaultProtectedKeywords = [
-  "alarm",
-  "event",
-  "favorite",
-  "human",
-  "lock",
-  "motion",
-  "people",
-  "person",
-  "保留",
-  "报警",
-  "告警",
-  "人形",
-  "事件",
-  "移动侦测",
-  "重要",
 ].join(", ");
 
 const presets = {
@@ -465,7 +426,9 @@ async function api(path, payload) {
   });
   const data = await response.json();
   if (!response.ok) {
-    throw new Error(localizeServerError(data.error || t("error.requestFailed")));
+    const error = new Error(localizeServerError(data.error || t("error.requestFailed")));
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
@@ -491,7 +454,7 @@ function formatReasons(item) {
     size: t("ruleReason.size"),
     static: t("ruleReason.static"),
   };
-  const reasons = item.candidate_reasons || [];
+  const reasons = item.match_reasons || [];
   const tags = reasons
     .map((reason) => `<span class="tag">${labels[reason] || escapeHtml(reason)}</span>`)
     .join("");
@@ -501,9 +464,9 @@ function formatReasons(item) {
 
 function updateMetrics(summary) {
   metrics.videos.textContent = summary.video_count;
-  metrics.candidates.textContent = summary.candidate_count;
+  metrics.candidates.textContent = summary.match_count;
   metrics.organize.textContent = summary.organize_count;
-  metrics.candidateSize.textContent = `${summary.candidate_size_gb} GB`;
+  metrics.candidateSize.textContent = `${summary.match_size_gb} GB`;
   metrics.protected.textContent = summary.protected_count ?? 0;
   metrics.formats.textContent = Object.keys(summary.extension_counts || {}).length;
 }
@@ -527,8 +490,10 @@ function analysisPayload(folder) {
 function organizePayload(folder) {
   return {
     folder,
+    dry_run: true,
     organize_granularity: organizeGranularity.value,
     extensions: extensionInput.value,
+    protected_keywords: protectedKeywordsInput.value,
   };
 }
 
@@ -546,7 +511,6 @@ function updateActionState() {
   openFolderBtn.disabled = busy || !hasFolder;
   analyzeBtn.disabled = busy || !hasFolder;
   organizeBtn.disabled = busy || !hasFolder;
-  deleteBtn.disabled = busy;
   pauseAnalyzeBtn.disabled = !canPause;
   stopAnalyzeBtn.disabled = !canStop;
   thresholdInput.disabled = busy || !sizeFilterEnabled.checked;
@@ -556,7 +520,6 @@ function updateActionState() {
   protectedKeywordsInput.disabled = busy;
   organizeGranularity.disabled = busy;
   policyPreset.disabled = busy;
-  deleteBtn.classList.toggle("hard-delete", deleteMode.value === "delete");
 }
 
 function setBusy(isBusy) {
@@ -589,7 +552,7 @@ function renderProgress(status) {
   progressBar.style.width = `${percent}%`;
   progressProcessed.textContent = processed;
   progressRemaining.textContent = status.remaining ?? Math.max(total - processed, 0);
-  progressCandidates.textContent = status.candidate_count || 0;
+  progressCandidates.textContent = status.match_count || 0;
   const fallbackFileText = {
     done: t("file.done"),
     stopped: t("file.stopped"),
@@ -601,16 +564,12 @@ function renderProgress(status) {
   updateActionState();
 }
 
-function selectedPaths() {
-  return [...document.querySelectorAll(".candidate-check:checked")].map((input) => input.value);
-}
-
 function setCandidateEmpty(messageKey) {
   state.candidates = [];
   state.candidateEmptyKey = messageKey;
   candidateTable.innerHTML = `
     <tr class="empty-row">
-      <td colspan="7">${escapeHtml(t(messageKey))}</td>
+      <td colspan="6">${escapeHtml(t(messageKey))}</td>
     </tr>
   `;
 }
@@ -626,7 +585,6 @@ function renderCandidates(items) {
     .map(
       (item) => `
         <tr>
-          <td><input class="candidate-check" type="checkbox" value="${escapeHtml(item.path)}" /></td>
           <td>
             <div class="file-main">
               <div class="file-path">${escapeHtml(item.path)}</div>
@@ -710,6 +668,7 @@ async function analyze() {
     clearTimeout(state.analyzeTimer);
     state.analyzeTimer = null;
   }
+  state.analyzePollFailures = 0;
   setBusy(true);
   try {
     state.hasAnalysis = false;
@@ -730,18 +689,19 @@ async function analyze() {
 
 async function pollAnalyze(jobId) {
   try {
-    if (state.currentAnalyzeJob && jobId !== state.currentAnalyzeJob) {
+    if (jobId !== state.currentAnalyzeJob) {
       return;
     }
     const status = await api("/api/analyze/status", { job_id: jobId });
-    if (state.currentAnalyzeJob && jobId !== state.currentAnalyzeJob) {
+    if (jobId !== state.currentAnalyzeJob) {
       return;
     }
+    state.analyzePollFailures = 0;
     renderProgress(status);
     if (status.state === "done") {
       state.hasAnalysis = true;
       updateMetrics(status.result.summary);
-      renderCandidates(status.result.candidates);
+      renderCandidates(status.result.matches);
       addLog(t("log.analyzeDone", status.result.summary));
       state.currentAnalyzeJob = null;
       setBusy(false);
@@ -756,12 +716,12 @@ async function pollAnalyze(jobId) {
     if (status.state === "stopped") {
       state.hasAnalysis = true;
       updateMetrics(status.result.summary);
-      renderCandidates(status.result.candidates);
+      renderCandidates(status.result.matches);
       addLog(
         t("log.analyzeStopped", {
           processed: status.processed,
           total: status.total,
-          candidate_count: status.result.summary.candidate_count,
+          match_count: status.result.summary.match_count,
         }),
         true
       );
@@ -771,8 +731,18 @@ async function pollAnalyze(jobId) {
     }
     state.analyzeTimer = window.setTimeout(() => pollAnalyze(jobId), 700);
   } catch (error) {
-    addLog(error.message, true);
-    setBusy(false);
+    if (jobId !== state.currentAnalyzeJob) return;
+    if (error.status === 400) {
+      // A missing or expired task cannot be recovered by polling.
+      addLog(error.message, true);
+      state.currentAnalyzeJob = null;
+      setBusy(false);
+      return;
+    }
+    state.analyzePollFailures += 1;
+    const reconnecting = state.analyzePollFailures >= 3;
+    if (state.analyzePollFailures === 3) addLog(t("log.reconnecting"), true);
+    state.analyzeTimer = window.setTimeout(() => pollAnalyze(jobId), reconnecting ? 5000 : 1200);
   }
 }
 
@@ -802,23 +772,15 @@ async function organize() {
     addLog(t("log.needOrganizeFolder"), true);
     return;
   }
-  if (!window.confirm(t("confirm.organize"))) {
-    return;
-  }
-
   setBusy(true);
-  let shouldAnalyze = false;
   try {
     const result = await api("/api/organize", organizePayload(folder));
+    for (const item of result.preview) addLog(item.from + " → " + item.to);
     addLog(t("log.organizeDone", result));
-    shouldAnalyze = true;
   } catch (error) {
     addLog(error.message, true);
   } finally {
     setBusy(false);
-  }
-  if (shouldAnalyze) {
-    await analyze();
   }
 }
 
@@ -853,42 +815,6 @@ async function openFolder() {
   }
 }
 
-async function deleteSelected() {
-  const folder = folderValue();
-  const paths = selectedPaths();
-  const mode = deleteMode.value;
-
-  if (!folder) {
-    addLog(t("log.needFolderAndAnalysis"), true);
-    return;
-  }
-  if (!paths.length) {
-    addLog(t("log.needSelectedVideos"), true);
-    return;
-  }
-
-  const modeText = mode === "delete" ? t("mode.delete") : t("mode.recycle");
-  const confirmed = window.confirm(t("confirm.delete", { mode: modeText, count: paths.length }));
-  if (!confirmed) {
-    return;
-  }
-
-  setBusy(true);
-  let shouldAnalyze = false;
-  try {
-    const result = await api("/api/delete", { folder, paths, mode });
-    addLog(t("log.processDone", { ...result, mode: modeText }));
-    shouldAnalyze = true;
-  } catch (error) {
-    addLog(error.message, true);
-  } finally {
-    setBusy(false);
-  }
-  if (shouldAnalyze) {
-    await analyze();
-  }
-}
-
 browseBtn.addEventListener("click", pickFolder);
 openFolderBtn.addEventListener("click", openFolder);
 folderInput.addEventListener("input", updateActionState);
@@ -900,13 +826,6 @@ pauseAnalyzeBtn.addEventListener("click", () => {
 });
 stopAnalyzeBtn.addEventListener("click", () => controlAnalyze("stop"));
 organizeBtn.addEventListener("click", organize);
-deleteBtn.addEventListener("click", deleteSelected);
-deleteMode.addEventListener("change", updateActionState);
-selectAll.addEventListener("change", (event) => {
-  document.querySelectorAll(".candidate-check").forEach((input) => {
-    input.checked = event.target.checked;
-  });
-});
 sizeFilterEnabled.addEventListener("change", () => {
   markCustom();
 });
@@ -923,7 +842,6 @@ extensionInput.addEventListener("input", markCustom);
 protectedKeywordsInput.addEventListener("input", markCustom);
 
 extensionInput.value = commonExtensions;
-protectedKeywordsInput.value = defaultProtectedKeywords;
 const savedLanguage = normalizeLanguage(localStorage.getItem("videoCleanupLanguage") || "zh");
 languageSelect.value = savedLanguage;
 applyLanguage(savedLanguage);

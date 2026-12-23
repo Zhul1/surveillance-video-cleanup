@@ -6,8 +6,8 @@ from pathlib import Path
 
 
 class MoveBySizeScriptTest(unittest.TestCase):
-    def test_moves_files_less_than_or_equal_to_threshold(self):
-        repo_root = Path(__file__).resolve().parents[1]
+    def test_default_previews_threshold_and_rejects_execution(self):
+        repo_root = Path(__file__).resolve().parents[2]
         script = repo_root / "scripts" / "move_by_size.sh"
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -30,18 +30,19 @@ class MoveBySizeScriptTest(unittest.TestCase):
                 "TRASH_BASE": str(trash),
                 "SIZE_THRESHOLD_BYTES": "1024",
             }
-            subprocess.run([str(script)], check=True, env=env, text=True, capture_output=True)
+            result = subprocess.run([str(script)], check=True, env=env, text=True, capture_output=True)
 
-            self.assertFalse(small.exists())
-            self.assertFalse(exact.exists())
-            self.assertFalse(dav.exists())
+            for clip in (small, exact, dav):
+                self.assertIn(str(clip), result.stdout)
+                self.assertTrue(clip.exists())
+            self.assertNotIn(str(large), result.stdout)
             self.assertTrue(large.exists())
-            self.assertTrue((trash / "small.mp4").exists())
-            self.assertTrue((trash / "exact.mp4").exists())
-            self.assertTrue((trash / "camera.dav").exists())
+            rejected = subprocess.run([str(script)], env=dict(env, DRY_RUN="0"), capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertFalse(trash.exists())
 
     def test_dry_run_reports_files_without_moving(self):
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = Path(__file__).resolve().parents[2]
         script = repo_root / "scripts" / "move_by_size.sh"
 
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,7 +8,7 @@ from pathlib import Path
 
 class RunMonthlyCleanupScriptTest(unittest.TestCase):
     def test_monthly_cleanup_defaults_move_phase_to_dry_run(self):
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = Path(__file__).resolve().parents[2]
         script = repo_root / "scripts" / "run_monthly_cleanup.sh"
 
         with tempfile.TemporaryDirectory() as tmp:

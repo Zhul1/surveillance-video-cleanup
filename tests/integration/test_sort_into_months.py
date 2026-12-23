@@ -6,8 +6,8 @@ from pathlib import Path
 
 
 class SortIntoMonthsScriptTest(unittest.TestCase):
-    def test_moves_hour_directories_into_month_directories(self):
-        repo_root = Path(__file__).resolve().parents[1]
+    def test_default_preview_blocks_explicit_move(self):
+        repo_root = Path(__file__).resolve().parents[2]
         script = repo_root / "scripts" / "sort_into_months.sh"
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -24,13 +24,14 @@ class SortIntoMonthsScriptTest(unittest.TestCase):
             )
 
             dst = year_dir / "202601" / "2026010203"
-            self.assertFalse(hour_dir.exists())
-            self.assertTrue((dst / "clip.mp4").exists())
-            self.assertIn("dry_run=0", result.stdout)
-            self.assertIn(f"moved\t{hour_dir}\t{dst}", result.stdout)
+            self.assertIn("dry_run=1", result.stdout)
+            rejected = subprocess.run([str(script)], env=dict(env, DRY_RUN="0"), capture_output=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertTrue(video.exists())
+            self.assertFalse(dst.exists())
 
     def test_dry_run_reports_without_moving_or_creating_target(self):
-        repo_root = Path(__file__).resolve().parents[1]
+        repo_root = Path(__file__).resolve().parents[2]
         script = repo_root / "scripts" / "sort_into_months.sh"
 
         with tempfile.TemporaryDirectory() as tmp:

@@ -27,7 +27,17 @@ if [ ! -d "$MOUNT_CHECK_DIR" ]; then
   exit 2
 fi
 
-mkdir -p "$OUTPUT_DIR"
+if [ "$MOVE_DRY_RUN" != 1 ] || [ "$PROGRESS_LOG" != "$OUTPUT_DIR/full-cleanup-progress.tsv" ]; then
+  echo "Preview only. Use the default progress log and a fresh local directory." >&2
+  exit 2
+fi
+for month in $MONTHS; do
+  [[ "$month" =~ ^[0-9]{4}(0[1-9]|1[0-2])$ ]] || exit 2
+done
+project_root=$(cd "$(dirname "$0")/.." && pwd)
+OUTPUT_DIR=$("$PYTHON_BIN" -I -c 'import sys; sys.path.insert(0,sys.argv[1]); from surveillance.safety.paths import new_output_dir; print(new_output_dir(sys.argv[2]))' "$project_root" "$OUTPUT_DIR")
+PROGRESS_LOG="$OUTPUT_DIR/full-cleanup-progress.tsv"
+set -C
 printf "timestamp\tmonth\tphase\tkeep\tempty\terror\tmoved\n" > "$PROGRESS_LOG"
 
 for month in $MONTHS; do
@@ -41,7 +51,6 @@ for month in $MONTHS; do
     --month "$month"
     --workers "$WORKERS"
     --samples "$SAMPLES"
-    --resume
     --remote-prefix "$REMOTE_PREFIX"
     --local-prefix "$LOCAL_PREFIX"
     --trash-prefix "$TRASH_PREFIX"
@@ -91,10 +100,7 @@ PY
 
   moved="$(awk -F= '/^move_count=/{print $2}' "$move_log" | awk '{print $1}')"
   moved="${moved:-0}"
-  phase="moved"
-  if [ "$MOVE_DRY_RUN" = "1" ]; then
-    phase="dry_run"
-  fi
+  phase="dry_run"
   printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$(date '+%F %T')" "$month" "$phase" "$keep" "$empty" "$error" "$moved" >> "$PROGRESS_LOG"
   echo "[$(date '+%F %T')] month_done $month keep=$keep empty=$empty error=$error $phase=$moved"
 done

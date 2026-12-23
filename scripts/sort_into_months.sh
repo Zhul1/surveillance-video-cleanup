@@ -2,7 +2,11 @@
 set -eu
 
 : "${SOURCE_BASE:?SOURCE_BASE is required}"
-DRY_RUN="${DRY_RUN:-0}"
+DRY_RUN="${DRY_RUN:-1}"
+if [ "$DRY_RUN" != 1 ]; then
+  echo 'Preview only. Use python -m surveillance.safety.batch for authorized changes.' >&2
+  exit 2
+fi
 
 echo "BEGIN_SORT	$SOURCE_BASE	dry_run=$DRY_RUN"
 
@@ -17,24 +21,8 @@ for year_dir in "$SOURCE_BASE"/20[0-9][0-9]; do
     month_dir="$year_dir/$month"
     dst="$month_dir/$name"
 
-    if [ -e "$dst" ]; then
-      if [ "$DRY_RUN" != "1" ]; then
-        printf "skip_exists\t%s\t%s\n" "$hour_dir" "$dst"
-      fi
-      continue
-    fi
-
-    if [ "$DRY_RUN" = "1" ]; then
-      printf "dry_run\t%s\t%s\n" "$hour_dir" "$dst"
-      continue
-    fi
-
-    mkdir -p "$month_dir"
-    if mv "$hour_dir" "$dst"; then
-      printf "moved\t%s\t%s\n" "$hour_dir" "$dst"
-    else
-      printf "error\t%s\t%s\n" "$hour_dir" "$dst"
-    fi
+    [ ! -e "$dst" ] || continue
+    printf "dry_run\t%s\t%s\n" "$hour_dir" "$dst"
   done
 done
 

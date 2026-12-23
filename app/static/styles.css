@@ -281,13 +281,6 @@ button.danger {
   color: var(--red);
 }
 
-button.danger.hard-delete {
-  border-color: #b42318;
-  background: #b42318;
-  color: #fff;
-  box-shadow: 0 0 0 3px rgba(180, 35, 24, 0.12);
-}
-
 .action-strip {
   display: flex;
   align-items: end;
@@ -540,17 +533,6 @@ button.danger.hard-delete {
   line-height: 1.5;
 }
 
-.panel-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-}
-
 .table-shell {
   max-height: 72vh;
   overflow: auto;
@@ -560,10 +542,6 @@ table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-}
-
-.col-check {
-  width: 44px;
 }
 
 .col-file {
@@ -611,10 +589,6 @@ th {
 
 tbody tr:hover {
   background: #f8fbfd;
-}
-
-.checkbox-col {
-  width: 42px;
 }
 
 .file-main {
@@ -711,8 +685,7 @@ tbody tr:hover {
   }
 
   .topbar-actions,
-  .action-strip,
-  .panel-actions {
+  .action-strip {
     width: 100%;
     justify-content: flex-start;
   }

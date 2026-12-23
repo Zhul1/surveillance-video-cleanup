@@ -5,6 +5,7 @@ import json
 import mimetypes
 import os
 import re
+import stat
 import shutil
 import errno
 import subprocess
@@ -19,6 +20,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Iterable
 from urllib.parse import urlparse
+
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from surveillance.safety.paths import local_path, source_root
+from surveillance.safety.policy import PROTECTED_KEYWORDS
 
 
 ROOT = Path(__file__).resolve().parent
@@ -49,7 +57,7 @@ VIDEO_EXTENSIONS = {
     ".webm",
 }
 RECYCLE_DIR_NAME = ".nas-video-cleanup-trash"
-IGNORE_DIR_NAMES = {"@eaDir", "#recycle", RECYCLE_DIR_NAME}
+IGNORE_DIR_NAMES = {"@eadir", "#recycle", RECYCLE_DIR_NAME}
 STATIC_FRAME_WIDTH = 96
 STATIC_FRAME_HEIGHT = 54
 DATE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -68,23 +76,6 @@ SEPARATED_DATE_PATTERN = re.compile(
     r"(?::|\.|_|-)?(?P<second>[0-5]\d)?)?"
     r"(?!\d)"
 )
-DEFAULT_PROTECTED_KEYWORDS = [
-    "alarm",
-    "event",
-    "favorite",
-    "human",
-    "lock",
-    "motion",
-    "people",
-    "person",
-    "保留",
-    "报警",
-    "告警",
-    "人形",
-    "事件",
-    "移动侦测",
-    "重要",
-]
 DEVICE_SIGNATURES = {
     "Hikvision": ["hikvision", "海康", "ds-", "ch01"],
     "Dahua": ["dahua", "大华", ".dav"],
@@ -100,6 +91,9 @@ DEVICE_SIGNATURES = {
 ORGANIZE_GRANULARITIES = {"day", "month"}
 ANALYZE_JOBS: dict[str, dict] = {}
 ANALYZE_JOBS_LOCK = threading.Lock()
+# Keep finished analysis jobs (including their sometimes large candidate
+# results) bounded; the HTTP UI only polls the most recent job.
+MAX_ANALYZE_JOBS = 20
 
 
 @dataclass(frozen=True)
@@ -133,8 +127,8 @@ class VideoEntry:
     needs_organize: bool
     is_protected: bool
     protect_reasons: list[str]
-    is_candidate: bool
-    candidate_reasons: list[str]
+    is_match: bool
+    match_reasons: list[str]
     static_score: float | None
     static_checked: bool
 
@@ -150,9 +144,15 @@ def json_response(handler: BaseHTTPRequestHandler, payload: dict, status: HTTPSt
 
 
 def sanitize_folder(raw_path: str) -> Path:
-    if not raw_path:
+    if not isinstance(raw_path, str) or not raw_path:
         raise ValueError("请输入文件夹路径")
-    path = Path(raw_path).expanduser().resolve()
+    path = Path(raw_path).expanduser().absolute()
+    if ".." in path.parts or any(part.casefold() in IGNORE_DIR_NAMES for part in path.parts):
+        raise ValueError("此目录不允许扫描")
+    if path.is_relative_to("/Volumes"):
+        source_root(path)
+    else:
+        path = local_path(path)
     if not path.exists():
         raise ValueError("文件夹不存在")
     if not path.is_dir():
@@ -221,7 +221,7 @@ def normalize_extensions(raw_extensions: object | None = None) -> set[str]:
 
 def normalize_keywords(raw_keywords: object | None) -> list[str]:
     if raw_keywords is None:
-        return list(DEFAULT_PROTECTED_KEYWORDS)
+        return list(PROTECTED_KEYWORDS)
     if isinstance(raw_keywords, str):
         chunks = re.split(r"[\n,;，；]+", raw_keywords)
     elif isinstance(raw_keywords, list):
@@ -241,7 +241,7 @@ def normalize_keywords(raw_keywords: object | None) -> list[str]:
 
 def default_cleanup_options(**overrides) -> CleanupOptions:
     data = {
-        "protected_keywords": list(DEFAULT_PROTECTED_KEYWORDS),
+        "protected_keywords": list(PROTECTED_KEYWORDS),
         "extensions": set(VIDEO_EXTENSIONS),
     }
     data.update(overrides)
@@ -250,12 +250,23 @@ def default_cleanup_options(**overrides) -> CleanupOptions:
 
 def iter_videos(base_dir: Path, extensions: set[str] | None = None) -> Iterable[Path]:
     allowed_extensions = extensions or VIDEO_EXTENSIONS
+    if base_dir.is_symlink() or any(part.casefold() in IGNORE_DIR_NAMES for part in base_dir.parts):
+        raise ValueError("此目录不允许扫描")
+    device = base_dir.stat().st_dev
     for root, dirnames, filenames in os.walk(base_dir):
-        dirnames[:] = [name for name in dirnames if name not in IGNORE_DIR_NAMES]
         root_path = Path(root)
+        dirnames[:] = [
+            name for name in dirnames
+            if name.casefold() not in IGNORE_DIR_NAMES
+            and not (root_path / name).is_symlink()
+            and (root_path / name).stat().st_dev == device
+        ]
         for filename in filenames:
             path = root_path / filename
-            if path.suffix.lower() in allowed_extensions:
+            if path.suffix.lower() not in allowed_extensions or path.is_symlink():
+                continue
+            info = path.stat()
+            if info.st_dev == device and info.st_nlink == 1 and stat.S_ISREG(info.st_mode):
                 yield path
 
 
@@ -315,7 +326,9 @@ def device_hint_for(path: Path) -> str:
 
 def protection_reasons_for(path: Path, keywords: list[str]) -> list[str]:
     text = path.as_posix().casefold()
-    return [keyword for keyword in keywords if keyword.casefold() in text]
+    # Caller-supplied keywords extend the built-in protections.
+    combined = dict.fromkeys([*PROTECTED_KEYWORDS, *keywords])
+    return [keyword for keyword in combined if keyword.casefold() in text]
 
 
 def ffmpeg_tools_available() -> bool:
@@ -500,31 +513,27 @@ def build_entry(
     stat = path.stat()
     dt = infer_date_from_path(path)
     target_dir = destination_folder_for(base_dir, dt, options.organize_granularity)
-    expected_parent = target_dir.resolve()
-    current_parent = path.parent.resolve()
-    try:
-        needs_organize = current_parent != expected_parent
-    except OSError:
-        needs_organize = True
-    candidate_reasons = []
+    # The preview compares names only. Never traverse a proposed target.
+    needs_organize = path.parent != target_dir
+    match_reasons = []
     protect_reasons = protection_reasons_for(path, options.protected_keywords or [])
     static_score = None
     static_checked = False
     if options.use_empty_filter and stat.st_size == 0:
-        candidate_reasons.append("empty")
+        match_reasons.append("empty")
     if use_size_filter and stat.st_size > 0 and stat.st_size <= threshold_bytes:
-        candidate_reasons.append("size")
+        match_reasons.append("size")
     if options.use_retention_filter:
         cutoff = datetime.now() - timedelta(days=options.retention_days)
         if datetime.fromtimestamp(stat.st_mtime) < cutoff:
-            candidate_reasons.append("old")
-    if use_static_filter:
+            match_reasons.append("old")
+    if use_static_filter and not protect_reasons:
         static_checked = True
         static_score = static_frame_score(path)
         if static_score is not None and static_score <= static_threshold:
-            candidate_reasons.append("static")
+            match_reasons.append("static")
     if protect_reasons:
-        candidate_reasons = []
+        match_reasons = []
 
     return VideoEntry(
         path=str(path),
@@ -542,25 +551,11 @@ def build_entry(
         needs_organize=needs_organize,
         is_protected=bool(protect_reasons),
         protect_reasons=protect_reasons,
-        is_candidate=bool(candidate_reasons),
-        candidate_reasons=candidate_reasons,
+        is_match=bool(match_reasons),
+        match_reasons=match_reasons,
         static_score=round(static_score, 3) if static_score is not None else None,
         static_checked=static_checked,
     )
-
-
-def unique_destination(path: Path) -> Path:
-    if not path.exists():
-        return path
-    stem = path.stem
-    suffix = path.suffix
-    parent = path.parent
-    index = 1
-    while True:
-        candidate = parent / f"{stem}_{index}{suffix}"
-        if not candidate.exists():
-            return candidate
-        index += 1
 
 
 def analyze_folder(
@@ -584,7 +579,7 @@ def analyze_folder(
         retention_days=retention_days,
         use_static_filter=use_static_filter,
         static_threshold=static_threshold,
-        protected_keywords=list(DEFAULT_PROTECTED_KEYWORDS) if protected_keywords is None else protected_keywords,
+        protected_keywords=list(PROTECTED_KEYWORDS) if protected_keywords is None else protected_keywords,
         extensions=extensions or set(VIDEO_EXTENSIONS),
         organize_granularity=organize_granularity,
     )
@@ -652,8 +647,8 @@ def format_analysis_result(
     entries: list[VideoEntry],
     total_video_count: int | None = None,
 ) -> dict:
-    candidates = [asdict(entry) for entry in entries if entry.is_candidate]
-    organize_count = sum(1 for entry in entries if entry.needs_organize)
+    matches = [asdict(entry) for entry in entries if entry.is_match]
+    organize_count = sum(1 for entry in entries if entry.needs_organize and not entry.is_protected)
     protected_count = sum(1 for entry in entries if entry.is_protected)
     total_size = sum(entry.size_bytes for entry in entries)
     video_count = len(entries) if total_video_count is None else total_video_count
@@ -661,7 +656,7 @@ def format_analysis_result(
     extension_counts: dict[str, int] = {}
     for entry in entries:
         extension_counts[entry.extension] = extension_counts.get(entry.extension, 0) + 1
-        for reason in entry.candidate_reasons:
+        for reason in entry.match_reasons:
             reason_counts[reason] = reason_counts.get(reason, 0) + 1
     return {
         "folder": str(base_dir),
@@ -673,7 +668,7 @@ def format_analysis_result(
             "retention_days": options.retention_days,
             "use_static_filter": options.use_static_filter,
             "static_threshold": options.static_threshold,
-            "protected_keywords": options.protected_keywords or [],
+            "protected_keywords": list(dict.fromkeys([*PROTECTED_KEYWORDS, *(options.protected_keywords or [])])),
             "extensions": sorted(options.extensions or []),
             "organize_granularity": options.organize_granularity,
         },
@@ -684,15 +679,17 @@ def format_analysis_result(
         "summary": {
             "video_count": video_count,
             "analyzed_count": len(entries),
-            "candidate_count": len(candidates),
+            "match_count": len(matches),
             "organize_count": organize_count,
             "protected_count": protected_count,
             "total_size_gb": round(total_size / (1024 * 1024 * 1024), 2),
-            "candidate_size_gb": round(sum(item["size_bytes"] for item in candidates) / (1024 * 1024 * 1024), 2),
+            "match_size_gb": round(sum(item["size_bytes"] for item in matches) / (1024 * 1024 * 1024), 2),
             "reason_counts": reason_counts,
             "extension_counts": dict(sorted(extension_counts.items())),
         },
-        "candidates": candidates,
+        "matches": matches,
+        "dry_run": True,
+        "executable": False,
     }
 
 
@@ -708,7 +705,7 @@ def job_payload(job: dict) -> dict:
         "processed": processed,
         "total": total,
         "remaining": max(total - processed, 0),
-        "candidate_count": job.get("candidate_count", 0),
+        "match_count": job.get("match_count", 0),
         "current_path": job.get("current_path", ""),
         "elapsed_seconds": elapsed,
         "error": job.get("error", ""),
@@ -731,6 +728,21 @@ def get_analyze_job(job_id: str) -> dict:
         if not job:
             raise ValueError("分析任务不存在")
         return job_payload(job)
+
+
+def prune_analyze_jobs() -> None:
+    """Drop the oldest finished jobs so ANALYZE_JOBS stays bounded."""
+    with ANALYZE_JOBS_LOCK:
+        if len(ANALYZE_JOBS) <= MAX_ANALYZE_JOBS:
+            return
+        finished = sorted(
+            ((job.get("finished_at") or 0.0, job_id) for job_id, job in ANALYZE_JOBS.items() if job.get("finished_at") is not None),
+            key=lambda item: item[0],
+        )
+        # Running jobs must not evict a just-finished job before its first poll.
+        excess = max(0, len(finished) - MAX_ANALYZE_JOBS)
+        for _, job_id in finished[:excess]:
+            ANALYZE_JOBS.pop(job_id, None)
 
 
 def control_analyze_job(job_id: str, action: str) -> dict:
@@ -824,8 +836,8 @@ def run_analyze_job(
                     return
                 job["processed"] = index
                 job["current_path"] = str(path)
-                if entry.is_candidate:
-                    job["candidate_count"] = job.get("candidate_count", 0) + 1
+                if entry.is_match:
+                    job["match_count"] = job.get("match_count", 0) + 1
                 if job.get("control") == "stop":
                     stopped = True
         entries.sort(key=lambda item: item.path)
@@ -841,8 +853,9 @@ def run_analyze_job(
                 state="stopped",
                 phase="stopped",
                 current_path="",
-                candidate_count=result["summary"]["candidate_count"],
+                match_count=result["summary"]["match_count"],
                 result=result,
+                finished_at=time.monotonic(),
             )
             return
         update_analyze_job(
@@ -852,11 +865,14 @@ def run_analyze_job(
             processed=len(video_paths),
             total=len(video_paths),
             current_path="",
-            candidate_count=result["summary"]["candidate_count"],
+            match_count=result["summary"]["match_count"],
             result=result,
+            finished_at=time.monotonic(),
         )
     except Exception as exc:
-        update_analyze_job(job_id, state="error", phase="error", error=str(exc), current_path="")
+        update_analyze_job(job_id, state="error", phase="error", error=str(exc), current_path="", finished_at=time.monotonic())
+    finally:
+        prune_analyze_jobs()
 
 
 def start_analyze_job(
@@ -882,7 +898,7 @@ def start_analyze_job(
         "folder": str(base_dir),
         "processed": 0,
         "total": 0,
-        "candidate_count": 0,
+        "match_count": 0,
         "current_path": "",
         "error": "",
         "result": None,
@@ -891,6 +907,7 @@ def start_analyze_job(
     }
     with ANALYZE_JOBS_LOCK:
         ANALYZE_JOBS[job_id] = job
+    prune_analyze_jobs()
     thread = threading.Thread(
         target=run_analyze_job,
         args=(job_id, base_dir, threshold_mb, use_size_filter, use_static_filter, static_threshold, options),
@@ -934,50 +951,60 @@ def parse_analyze_payload(payload: dict) -> tuple[Path, CleanupOptions]:
     )
 
 
-def organize_folder(base_dir: Path, granularity: str = "day", extensions: set[str] | None = None) -> dict:
+BATCH_GUIDE = "docs/guides/batches.md"
+
+
+def organize_folder(
+    base_dir: Path,
+    granularity: str = "day",
+    extensions: set[str] | None = None,
+    protected_keywords: list[str] | None = None,
+) -> dict:
+    """Preview possible destinations. This service never writes a plan or moves files."""
     if granularity not in ORGANIZE_GRANULARITIES:
         raise ValueError("整理粒度无效")
-    moved = []
-    skipped = []
-    for video_path in list(iter_videos(base_dir, extensions)):
-        dt = infer_date_from_path(video_path)
-        target_dir = destination_folder_for(base_dir, dt, granularity)
-        if video_path.parent.resolve() == target_dir.resolve():
-            skipped.append(str(video_path))
+    device = base_dir.stat().st_dev
+    preview = []
+    planned = skipped = conflicts = 0
+    destinations = set()
+    for source in iter_videos(base_dir, extensions):
+        if protection_reasons_for(source, protected_keywords or []):
+            skipped += 1
             continue
-        target_dir.mkdir(parents=True, exist_ok=True)
-        destination = unique_destination(target_dir / video_path.name)
-        shutil.move(str(video_path), str(destination))
-        moved.append({"from": str(video_path), "to": str(destination)})
+        target = destination_folder_for(base_dir, infer_date_from_path(source), granularity)
+        if source.parent == target:
+            skipped += 1
+            continue
+        destination = target / source.name
+        key = str(destination).casefold()
+        # Inspect parents from the base down, without following a target symlink.
+        parts = target.relative_to(base_dir).parts
+        parents = [base_dir.joinpath(*parts[:i]) for i in range(1, len(parts) + 1)]
+        unsafe_target = any(
+            p.is_symlink() or (p.exists() and (not p.is_dir() or p.stat().st_dev != device))
+            for p in parents
+        )
+        if unsafe_target or destination.is_symlink() or destination.exists() or key in destinations:
+            conflicts += 1
+            continue
+        destinations.add(key)
+        planned += 1
+        if len(preview) < 30:
+            preview.append({"from": str(source), "to": str(destination)})
     return {
-        "moved_count": len(moved),
-        "skipped_count": len(skipped),
-        "moved_preview": moved[:30],
+        "dry_run": True, "executable": False, "guide": BATCH_GUIDE,
+        "moved_count": 0, "planned_count": planned, "preview": preview,
+        "skipped_count": skipped, "conflict_count": conflicts,
     }
 
 
 def delete_selected(base_dir: Path, paths: list[str], mode: str) -> dict:
-    deleted = []
-    skipped = []
-    recycle_dir = base_dir / RECYCLE_DIR_NAME
-    for raw_path in paths:
-        path = Path(raw_path).resolve()
-        if not path.exists():
-            skipped.append({"path": raw_path, "reason": "missing"})
-            continue
-        if base_dir not in path.parents:
-            skipped.append({"path": raw_path, "reason": "outside_base"})
-            continue
-        if mode == "recycle":
-            rel = path.relative_to(base_dir)
-            destination = unique_destination(recycle_dir / rel)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(path), str(destination))
-            deleted.append({"from": str(path), "to": str(destination), "mode": "recycle"})
-        else:
-            path.unlink()
-            deleted.append({"path": str(path), "mode": "delete"})
-    return {"deleted_count": len(deleted), "skipped_count": len(skipped), "deleted": deleted[:30], "skipped": skipped[:30]}
+    """Legacy endpoint counts submissions only. Never dereference untrusted paths."""
+    return {
+        "dry_run": True, "executable": False, "guide": BATCH_GUIDE,
+        "deleted_count": 0, "deleted": [], "skipped_count": len(paths),
+        "reason": "Web 仅支持查询。文件操作需另行冻结并授权批次。",
+    }
 
 
 class AppHandler(BaseHTTPRequestHandler):
@@ -998,6 +1025,11 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         try:
+            if not isinstance(payload, dict):
+                raise ValueError("请求数据必须为对象")
+            if parsed.path in {"/api/organize", "/api/delete"}:
+                if payload.get("dry_run", True) is not True or payload.get("execute"):
+                    raise ValueError(f"Web 仅支持预演。请参阅 {BATCH_GUIDE}")
             if parsed.path == "/api/analyze":
                 base_dir, options = parse_analyze_payload(payload)
                 json_response(
@@ -1051,7 +1083,8 @@ class AppHandler(BaseHTTPRequestHandler):
                 base_dir = sanitize_folder(payload.get("folder", ""))
                 granularity = str(payload.get("organize_granularity", "day"))
                 extensions = normalize_extensions(payload.get("extensions"))
-                json_response(self, organize_folder(base_dir, granularity=granularity, extensions=extensions))
+                keywords = normalize_keywords(payload.get("protected_keywords"))
+                json_response(self, organize_folder(base_dir, granularity, extensions, keywords))
                 return
 
             if parsed.path == "/api/delete":

@@ -1,3 +1,5 @@
+import io
+import json
 import tempfile
 import unittest
 import shutil
@@ -5,7 +7,7 @@ import errno
 import os
 import subprocess
 import time
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from pathlib import Path
 
 import app.server as server
@@ -33,9 +35,12 @@ class ServerWorkflowTest(unittest.TestCase):
 
             result = analyze_folder(base, threshold_mb=1024 / (1024 * 1024))
 
-            self.assertEqual(result["summary"]["candidate_count"], 1)
-            self.assertEqual(result["candidates"][0]["path"], str(video))
-            self.assertEqual(result["candidates"][0]["candidate_reasons"], ["size"])
+            self.assertEqual(result["summary"]["match_count"], 1)
+            self.assertEqual(result["matches"][0]["path"], str(video))
+            self.assertEqual(result["matches"][0]["match_reasons"], ["size"])
+            self.assertTrue(result["dry_run"])
+            self.assertFalse(result["executable"])
+            self.assertNotIn("candidates", result)
 
     def test_size_filter_can_be_disabled(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -45,7 +50,7 @@ class ServerWorkflowTest(unittest.TestCase):
 
             result = analyze_folder(base, threshold_mb=1.0, use_size_filter=False)
 
-            self.assertEqual(result["summary"]["candidate_count"], 0)
+            self.assertEqual(result["summary"]["match_count"], 0)
 
     def test_common_surveillance_formats_are_analyzed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -72,7 +77,7 @@ class ServerWorkflowTest(unittest.TestCase):
 
             self.assertEqual(infer_date_from_path(video).strftime("%Y-%m-%d %H:%M:%S"), "2024-04-02 13:14:15")
 
-    def test_protected_keywords_prevent_candidate(self):
+    def test_protected_keywords_prevent_match(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             protected = base / "alarm_2024010100.mp4"
@@ -82,9 +87,9 @@ class ServerWorkflowTest(unittest.TestCase):
 
             result = analyze_folder(base, threshold_mb=1.0, protected_keywords=["alarm"])
 
-            self.assertEqual(result["summary"]["candidate_count"], 1)
+            self.assertEqual(result["summary"]["match_count"], 1)
             self.assertEqual(result["summary"]["protected_count"], 1)
-            self.assertEqual(Path(result["candidates"][0]["path"]).name, "normal_2024010100.mp4")
+            self.assertEqual(Path(result["matches"][0]["path"]).name, "normal_2024010100.mp4")
 
     def test_retention_filter_marks_old_recordings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -101,8 +106,8 @@ class ServerWorkflowTest(unittest.TestCase):
                 retention_days=180,
             )
 
-            self.assertEqual(result["summary"]["candidate_count"], 1)
-            self.assertIn("old", result["candidates"][0]["candidate_reasons"])
+            self.assertEqual(result["summary"]["match_count"], 1)
+            self.assertIn("old", result["matches"][0]["match_reasons"])
 
     def test_async_analyze_job_reports_result(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -128,7 +133,7 @@ class ServerWorkflowTest(unittest.TestCase):
             self.assertEqual(status["state"], "done")
             self.assertEqual(status["processed"], 2)
             self.assertEqual(status["remaining"], 0)
-            self.assertEqual(status["result"]["summary"]["candidate_count"], 1)
+            self.assertEqual(status["result"]["summary"]["match_count"], 1)
 
     def test_async_analyze_job_can_pause_resume_and_stop(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -182,7 +187,7 @@ class ServerWorkflowTest(unittest.TestCase):
         self.assertEqual(mean_abs_difference(bytes([0, 10, 255]), bytes([0, 20, 250])), 5.0)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "ffmpeg and ffprobe are required")
-    def test_static_filter_marks_unchanged_video_as_candidate(self):
+    def test_static_filter_marks_unchanged_video_as_match(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             video = base / "2024010100_static.mp4"
@@ -211,11 +216,11 @@ class ServerWorkflowTest(unittest.TestCase):
                 static_threshold=0.5,
             )
 
-            self.assertEqual(result["summary"]["candidate_count"], 1)
-            self.assertIn("static", result["candidates"][0]["candidate_reasons"])
-            self.assertLessEqual(result["candidates"][0]["static_score"], 0.5)
+            self.assertEqual(result["summary"]["match_count"], 1)
+            self.assertIn("static", result["matches"][0]["match_reasons"])
+            self.assertLessEqual(result["matches"][0]["static_score"], 0.5)
 
-    def test_organize_moves_to_year_month_day_folder(self):
+    def test_organize_previews_year_month_day_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
             video = base / "2024010100_clip.mp4"
@@ -224,8 +229,11 @@ class ServerWorkflowTest(unittest.TestCase):
             result = organize_folder(base)
 
             expected = base / "2024" / "202401" / "20240101" / video.name
-            self.assertEqual(result["moved_count"], 1)
-            self.assertTrue(expected.exists())
+            self.assertEqual(result["moved_count"], 0)
+            self.assertTrue(result["dry_run"])
+            self.assertEqual(result["preview"], [{"from": str(video), "to": str(expected)}])
+            self.assertFalse(expected.parent.exists())
+            self.assertTrue(video.exists())
 
     def test_organize_can_group_by_month(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -236,10 +244,13 @@ class ServerWorkflowTest(unittest.TestCase):
             result = organize_folder(base, granularity="month")
 
             expected = base / "2024" / "202401" / video.name
-            self.assertEqual(result["moved_count"], 1)
-            self.assertTrue(expected.exists())
+            self.assertEqual(result["moved_count"], 0)
+            self.assertTrue(result["dry_run"])
+            self.assertEqual(result["preview"], [{"from": str(video), "to": str(expected)}])
+            self.assertFalse(expected.parent.exists())
+            self.assertTrue(video.exists())
 
-    def test_delete_selected_recycles_inside_base_and_skips_outside(self):
+    def test_delete_selected_only_counts_submissions(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
             base = Path(tmp).resolve()
             video = base / "clip.mp4"
@@ -249,10 +260,10 @@ class ServerWorkflowTest(unittest.TestCase):
 
             result = delete_selected(base, [str(video), str(outside)], mode="recycle")
 
-            self.assertEqual(result["deleted_count"], 1)
-            self.assertEqual(result["skipped_count"], 1)
-            self.assertFalse(video.exists())
-            self.assertTrue((base / ".nas-video-cleanup-trash" / "clip.mp4").exists())
+            self.assertEqual(result["deleted_count"], 0)
+            self.assertEqual(result["skipped_count"], 2)
+            self.assertTrue(video.exists())
+            self.assertFalse((base / ".nas-video-cleanup-trash").exists())
             self.assertTrue(outside.exists())
 
     @patch("app.server.shutil.which", return_value="/usr/bin/open")
@@ -292,5 +303,114 @@ class ServerWorkflowTest(unittest.TestCase):
         self.assertEqual(server_mock.call_args_list[1].args[0], ("127.0.0.1", 8766))
 
 
-if __name__ == "__main__":
-    unittest.main()
+def post_preview(route, payload):
+    """Exercise request parsing and response without opening a socket."""
+    handler = Mock()
+    data = json.dumps(payload).encode()
+    handler.path = route
+    handler.headers = {"Content-Length": str(len(data))}
+    handler.rfile = io.BytesIO(data)
+    handler.wfile = io.BytesIO()
+    server.AppHandler.do_POST(handler)
+    return handler.send_response.call_args.args[0], json.loads(handler.wfile.getvalue())
+
+
+def test_http_actions_can_never_change_recordings(tmp_path):
+    clip = tmp_path / "20240101120000.mp4"
+    clip.write_bytes(b"test")
+    for route, mode in (("/api/organize", "move"), ("/api/delete", "delete"), ("/api/delete", "recycle")):
+        payload = {"folder": str(tmp_path), "paths": [str(clip)], "mode": mode}
+        status, result = post_preview(route, payload)
+        assert status == 200 and result["dry_run"] and not result["executable"]
+        assert result["guide"] == "docs/guides/batches.md"
+        for attempt in ({"execute": True}, {"dry_run": False}, {"dry_run": "false"}):
+            status, result = post_preview(route, {**payload, **attempt})
+            assert status == 400 and "batches.md" in result["error"]
+        assert list(tmp_path.iterdir()) == [clip]
+        assert clip.read_bytes() == b"test"
+
+
+def test_preview_rejects_links_conflicts_and_protected_files(tmp_path):
+    base = tmp_path / "source"
+    base.mkdir()
+    for folder in ("#recycle", "@eaDir"):
+        excluded = base / folder
+        excluded.mkdir()
+        (excluded / "hidden.mp4").touch()
+        status, _ = post_preview("/api/analyze", {"folder": str(excluded)})
+        assert status == 400
+    (base / "outside.mp4").symlink_to(tmp_path / "outside.mp4")
+    (tmp_path / "outside.mp4").touch()
+    (base / "2024").symlink_to(tmp_path)
+    for name in ("alarm_2024010100.mp4", "custom_2024010100.mp4", "2024010100.mp4"):
+        (base / name).touch()
+    payload = {"folder": str(base), "protected_keywords": ["custom"]}
+    status, result = post_preview("/api/organize", payload)
+    assert status == 200
+    assert result["conflict_count"] == 1 and result["skipped_count"] == 2
+    assert result["planned_count"] == 0
+    status, result = post_preview("/api/analyze", payload)
+    assert status == 200
+    assert result["summary"]["protected_count"] == 2
+    assert result["summary"]["video_count"] == 3
+
+
+def test_job_completion_prunes_only_old_results(tmp_path):
+    jobs = {
+        "old": {"finished_at": 1.0},
+        "running": {"state": "running"},
+        "current": {"state": "running"},
+    }
+    with patch.object(server, "ANALYZE_JOBS", jobs), patch.object(server, "MAX_ANALYZE_JOBS", 1):
+        server.run_analyze_job("current", tmp_path, 1.0, True, False, 2.0)
+    assert set(jobs) == {"current", "running"}
+    assert jobs["current"]["state"] == "done"
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required for the polling test")
+def test_polling_recovers_after_network_failures():
+    # Exercise the polling loop with mocked responses and no network.
+    script = """
+const assert = require('node:assert/strict');
+const state = { currentAnalyzeJob: 'a', analyzePollFailures: 0 };
+let outcome;
+async function api(path, payload) {
+  assert.equal(path, '/api/analyze/status');
+  assert.equal(payload.job_id, 'a');
+  if (outcome instanceof Error) throw outcome;
+  return outcome;
+}
+const window = { setTimeout: (_, ms) => ms };
+function renderProgress() {}
+function addLog() {}
+function t() {}
+function setBusy() {}
+"""
+    source = (server.STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    script += source[source.index("async function pollAnalyze("):source.index("async function controlAnalyze(")]
+    script += """
+(async () => {
+  for (let i = 0; i < 4; i++) {
+    outcome = new Error('disconnected');
+    await pollAnalyze('a');
+    assert.equal(state.analyzePollFailures, 1);
+    outcome = {state: 'running'};
+    await pollAnalyze('a');
+    assert.equal(state.analyzePollFailures, 0);
+  }
+  outcome = new Error('disconnected');
+  for (let i = 0; i < 3; i++) await pollAnalyze('a');
+  assert.equal(state.currentAnalyzeJob, 'a');
+  assert.equal(state.analyzeTimer, 5000);
+  outcome.status = 400;
+  await pollAnalyze('a');
+  assert.equal(state.currentAnalyzeJob, null);
+})();
+"""
+    subprocess.run(["node", "-e", script], check=True, timeout=10)
+
+
+def test_query_cannot_override_shared_protection():
+    from surveillance.safety.policy import PROTECTED_KEYWORDS
+    for keyword in (*PROTECTED_KEYWORDS, "custom"):
+        assert keyword in server.protection_reasons_for(Path(f"{keyword.upper()}_2024010100.mp4"), ["custom"])

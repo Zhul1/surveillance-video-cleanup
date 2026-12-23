@@ -31,12 +31,12 @@
         <section class="control-band" id="source">
           <div class="control-head">
             <div>
-              <h2 data-i18n="section.scanTitle">清理任务</h2>
-              <p data-i18n="section.scanSubtitle">先分析候选，再回收处理。</p>
+              <h2 data-i18n="section.scanTitle">录像查询</h2>
+              <p data-i18n="section.scanSubtitle">按文件属性筛选或预览归档，原片保持不变。</p>
             </div>
             <div class="mode-badge">
-              <span data-i18n="nav.modeLabel">默认模式</span>
-              <strong data-i18n="nav.safeMode">先回收后删除</strong>
+              <span data-i18n="nav.modeLabel">当前模式</span>
+              <strong data-i18n="nav.safeMode">只读预演</strong>
             </div>
           </div>
           <div class="field-group folder-field">
@@ -49,19 +49,19 @@
           </div>
           <div class="action-strip">
             <button id="analyzeBtn" class="primary" data-i18n="button.analyze">分析目录</button>
-            <button id="organizeBtn" data-i18n="button.organize">按年月日整理</button>
+            <button id="organizeBtn" data-i18n="button.organize">预览归档</button>
           </div>
 
           <div class="settings-grid">
             <div class="settings-card">
               <div class="settings-title" data-i18n="section.policy">策略</div>
               <div class="field-group">
-                <label for="policyPreset" data-i18n="field.policy">清理策略</label>
+                <label for="policyPreset" data-i18n="field.policy">筛选策略</label>
                 <select id="policyPreset">
-                  <option value="balanced" data-i18n="preset.balanced">均衡清理</option>
+                  <option value="balanced" data-i18n="preset.balanced">均衡筛选</option>
                   <option value="careful" data-i18n="preset.careful">家庭谨慎</option>
                   <option value="storage" data-i18n="preset.storage">空间优先</option>
-                  <option value="archive" data-i18n="preset.archive">只归档整理</option>
+                  <option value="archive" data-i18n="preset.archive">只预览归档</option>
                   <option value="custom" data-i18n="preset.custom">自定义</option>
                 </select>
               </div>
@@ -122,8 +122,8 @@
                 <textarea id="extensionInput" rows="2"></textarea>
               </div>
               <div class="field-group">
-                <label for="protectedKeywordsInput" data-i18n="field.protectedKeywords">保护关键词</label>
-                <textarea id="protectedKeywordsInput" rows="2"></textarea>
+                <label for="protectedKeywordsInput" data-i18n="field.protectedKeywords">附加保护关键词</label>
+                <textarea id="protectedKeywordsInput" rows="2" data-i18n-placeholder="field.protectedHint"></textarea>
               </div>
             </div>
           </div>
@@ -151,8 +151,8 @@
               <strong id="progressRemaining">0</strong>
             </div>
             <div>
-              <span data-i18n="progress.candidates">候选</span>
-              <strong id="progressCandidates">0</strong>
+              <span data-i18n="progress.candidates">匹配</span>
+              <strong id="progressMatches">0</strong>
             </div>
           </div>
           <div class="progress-file" id="progressFile" data-i18n="progress.waitingStart">等待开始</div>
@@ -164,15 +164,15 @@
             <strong id="metricVideos">-</strong>
           </div>
           <div class="metric metric-candidates">
-            <span class="metric-label" data-i18n="metric.candidates">候选删除</span>
-            <strong id="metricCandidates">-</strong>
+            <span class="metric-label" data-i18n="metric.candidates">匹配数量</span>
+            <strong id="metricMatches">-</strong>
           </div>
           <div class="metric metric-organize">
             <span class="metric-label" data-i18n="metric.organize">待整理文件</span>
             <strong id="metricOrganize">-</strong>
           </div>
           <div class="metric metric-size">
-            <span class="metric-label" data-i18n="metric.candidateSize">候选体积</span>
+            <span class="metric-label" data-i18n="metric.candidateSize">匹配体积</span>
             <strong id="metricCandidateSize">-</strong>
           </div>
           <div class="metric metric-protected">
@@ -189,26 +189,14 @@
           <div class="panel panel-wide">
             <div class="panel-head">
               <div>
-                <h2 data-i18n="panel.candidatesTitle">候选视频</h2>
-                <p data-i18n="panel.candidatesDesc">命中筛选规则的视频会先列在这里，由你决定后续处理。</p>
-              </div>
-              <div class="panel-actions">
-                <label class="choice">
-                  <input id="selectAll" type="checkbox" />
-                  <span data-i18n="action.selectAll">全选当前列表</span>
-                </label>
-                <select id="deleteMode">
-                  <option value="recycle" data-i18n="deleteMode.recycle">移动到回收目录</option>
-                  <option value="delete" data-i18n="deleteMode.delete">永久删除</option>
-                </select>
-                <button id="deleteBtn" class="danger" data-i18n="button.processSelected">处理选中项</button>
+                <h2 data-i18n="panel.candidatesTitle">匹配视频</h2>
+                <p data-i18n="panel.candidatesDesc">匹配结果仅供查询。实际操作需另行冻结并授权批次，详见 docs/guides/batches.md。</p>
               </div>
             </div>
 
             <div class="table-shell">
               <table>
                 <colgroup>
-                  <col class="col-check" />
                   <col class="col-file" />
                   <col class="col-device" />
                   <col class="col-size" />
@@ -218,7 +206,6 @@
                 </colgroup>
                 <thead>
                   <tr>
-                    <th class="checkbox-col"></th>
                     <th data-i18n="table.file">文件</th>
                     <th data-i18n="table.formatDevice">格式/设备</th>
                     <th data-i18n="table.size">大小</th>
@@ -229,7 +216,7 @@
                 </thead>
                 <tbody id="candidateTable">
                   <tr class="empty-row">
-                    <td colspan="7" data-i18n="table.initial">还没有分析结果</td>
+                    <td colspan="6" data-i18n="table.initial">还没有分析结果</td>
                   </tr>
                 </tbody>
               </table>
@@ -240,7 +227,7 @@
             <div class="panel-head">
               <div>
                 <h2 data-i18n="panel.logTitle">操作记录</h2>
-                <p data-i18n="panel.logDesc">每次整理、分析、删除都会留下简要回执。</p>
+                <p data-i18n="panel.logDesc">记录本次查询和归档预演。</p>
               </div>
             </div>
             <div class="log-list" id="logList">
