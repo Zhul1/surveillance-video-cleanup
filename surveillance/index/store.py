@@ -399,7 +399,12 @@ class IndexStore:
             (vid, rule_version, model_version, sample_params),
         ).fetchone()
         if exact is not None:
-            return CachePlan(action="reuse_all", video_id=vid, reason="exact_cache_hit")
+            return CachePlan(
+                action="reuse_all",
+                video_id=vid,
+                reason="exact_cache_hit",
+                cached_features=json.loads(exact["features_json"]),
+            )
 
         reusable_features = self._conn.execute(
             """

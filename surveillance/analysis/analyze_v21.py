@@ -19,6 +19,7 @@ import importlib.util
 import json
 import math
 from surveillance.analysis.intervals import merged_intervals
+from surveillance.index.store import IndexStore, VideoSnapshot, compute_partial_digest
 import re
 import statistics
 import time
@@ -640,6 +641,7 @@ def analyze_worker(row: dict[str, str], as_of_iso: str, low_motion_samples: int,
         if not abs(safe_float(row.get("duration")) - metrics["duration"]) <= 0.001:
             raise RuntimeError("source duration changed or unknown")
         result = base_result(row, as_of, metrics)
+        result["_metrics"] = metrics
         result["_identity"] = file_identity(before)
         if file_identity(path.stat()) != result["_identity"]:
             raise RuntimeError("source changed during analysis")
@@ -899,30 +901,127 @@ def analyze_batches(args, as_of):
         for row in rows:
             if row["local_path"] in keep:
                 row["manual_keep"] = "true"
+    index_db = getattr(args, "index_db", None)
+    rule_version = getattr(args, "rule_version", "v2.1")
+    model_version = MODEL_SHA256 if args.person_model else "none"
+    sample_params = (
+        f"lm={args.low_motion_samples},act={args.activity_samples},"
+        f"dp={args.deep_person_samples},thr={args.deep_person_threshold}"
+    )
+
+    store = IndexStore(index_db) if index_db else None
+    video_ids: dict[str, str] = {}
+    pending_rows = []
     results = []
-    with ProcessPoolExecutor(max_workers=args.workers) as pool:
-        futures = [pool.submit(analyze_worker, row, as_of.isoformat(), args.low_motion_samples,
-                               args.activity_samples) for row in rows]
-        for index, future in enumerate(as_completed(futures), start=1):
-            results.append(future.result())
-            if index % 100 == 0 or index == len(futures):
-                print(f"progress={index}/{len(futures)}", flush=True)
-    results.sort(key=lambda row: (row["scope"], row["start_time"], row["local_path"]))
-    if args.person_model:
-        refine_deep_people(results, args.person_model, args.workers, args.deep_person_samples,
-                           args.deep_person_threshold)
-    for row in results:
-        if "_identity" in row:
-            path = validate_video_path(row["scope"], row["local_path"])
-            if file_identity(path.stat()) != row["_identity"]:
-                raise ValueError("source or context changed during analysis")
-    apply_event_buffers(results, args.event_buffer_minutes)
-    restrict_five_star_to_privacy_occlusion(results)
-    apply_time_clusters(results, args.cluster_gap_seconds)
-    selected = {row["local_path"] for row in primary}
-    primary_results = [row for row in results if row["local_path"] in selected]
-    finalize_evidence(primary_results)
-    return primary_results, coverage_sources(results, primary_results, args.event_buffer_minutes)
+    try:
+        if store is not None:
+            for row in rows:
+                path = Path(row["local_path"])
+                if not path.exists():
+                    pending_rows.append(row)
+                    continue
+                st = path.stat()
+                snap = VideoSnapshot(
+                    scope=row["scope"],
+                    camera=row["scope"],
+                    local_path=str(path),
+                    size_bytes=st.st_size,
+                    mtime_ns=st.st_mtime_ns,
+                    ctime_ns=st.st_ctime_ns,
+                    dev=st.st_dev,
+                    ino=st.st_ino,
+                    content_digest=compute_partial_digest(path),
+                    duration=safe_float(row.get("duration")) or None,
+                )
+                plan = store.plan_incremental(
+                    snap,
+                    rule_version=rule_version,
+                    model_version=model_version,
+                    sample_params=sample_params,
+                )
+                video_ids[row["local_path"]] = plan.video_id
+                manual = store.get_manual_decision(plan.video_id)
+                if manual and manual.get("decision") == "keep":
+                    row["manual_keep"] = "true"
+                expected_samples = (
+                    args.low_motion_samples
+                    if row.get("decision") == "low_motion_candidate"
+                    else args.activity_samples
+                )
+                if (
+                    plan.action in ("reuse_all", "reuse_features")
+                    and plan.cached_features
+                    and int(plan.cached_features.get("frames_read", 0)) == expected_samples
+                    and abs(safe_float(row.get("duration")) - safe_float(plan.cached_features.get("duration"))) <= 0.001
+                    and st.st_size == int(row["size_bytes"])
+                    and int(row.get("frames_read", 0)) == int(row.get("samples", 3))
+                    and int(row.get("frames_read", 0)) >= 3
+                ):
+                    reused = base_result(dict(row, _samples=expected_samples), as_of, plan.cached_features)
+                    reused["_metrics"] = plan.cached_features
+                    reused["_identity"] = file_identity(st)
+                    reused["_cache_hit"] = True
+                    results.append(reused)
+                else:
+                    pending_rows.append(row)
+        else:
+            pending_rows = rows
+
+        if pending_rows:
+            with ProcessPoolExecutor(max_workers=args.workers) as pool:
+                futures = [
+                    pool.submit(
+                        analyze_worker,
+                        row,
+                        as_of.isoformat(),
+                        args.low_motion_samples,
+                        args.activity_samples,
+                    )
+                    for row in pending_rows
+                ]
+                for index, future in enumerate(as_completed(futures), start=1):
+                    results.append(future.result())
+                    if index % 100 == 0 or index == len(futures):
+                        print(f"progress={index}/{len(futures)}", flush=True)
+
+        results.sort(key=lambda row: (row["scope"], row["start_time"], row["local_path"]))
+        if args.person_model:
+            refine_deep_people(results, args.person_model, args.workers, args.deep_person_samples,
+                               args.deep_person_threshold)
+        for row in results:
+            if "_identity" in row:
+                path = validate_video_path(row["scope"], row["local_path"])
+                if file_identity(path.stat()) != row["_identity"]:
+                    raise ValueError("source or context changed during analysis")
+        apply_event_buffers(results, args.event_buffer_minutes)
+        restrict_five_star_to_privacy_occlusion(results)
+        apply_time_clusters(results, args.cluster_gap_seconds)
+        selected = {row["local_path"] for row in primary}
+        primary_results = [row for row in results if row["local_path"] in selected]
+        finalize_evidence(primary_results)
+        if store is not None:
+            for row in results:
+                vid = video_ids.get(str(row["local_path"]))
+                raw_metrics = row.pop("_metrics", None)
+                if vid and isinstance(raw_metrics, dict):
+                    store.save_analysis(
+                        vid,
+                        rule_version=rule_version,
+                        model_version=model_version,
+                        sample_params=sample_params,
+                        features=raw_metrics,
+                        metrics={"privacy_score": row.get("privacy_score", 0.0)},
+                        star_rating=int(row["star_rating"]),
+                        decision=str(row["decision"]),
+                        reasons=list(row["reasons"]),
+                    )
+        else:
+            for row in results:
+                row.pop("_metrics", None)
+        return primary_results, coverage_sources(results, primary_results, args.event_buffer_minutes)
+    finally:
+        if store is not None:
+            store.close()
 
 
 def coverage_sources(results, primary, minutes):
@@ -1169,6 +1268,8 @@ def parse_args() -> argparse.Namespace:
                         help="additional audit batch for temporal coverage, repeatable")
     parser.add_argument("--manual-keep", type=Path, help="local list of paths to protect, one per line")
     parser.add_argument("--skip-gallery", action="store_true")
+    parser.add_argument("--index-db", type=Path, help="optional local SQLite index for incremental cache")
+    parser.add_argument("--rule-version", default="v2.1", help="rule version key for incremental cache")
     return parser.parse_args()
 
 
