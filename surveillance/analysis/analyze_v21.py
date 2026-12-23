@@ -18,6 +18,7 @@ import html
 import importlib.util
 import json
 import math
+from surveillance.analysis.intervals import merged_intervals
 import re
 import statistics
 import time
@@ -519,17 +520,6 @@ def base_result(row: dict[str, str], as_of: dt.datetime, metrics: dict[str, obje
         "error": error or row.get("error", ""),
     }
     return result
-
-
-def merged_intervals(intervals):
-    """Closed intervals: touching endpoints count as overlap."""
-    merged = []
-    for start, end in sorted(intervals):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
-        else:
-            merged.append((start, end))
-    return [start for start, _ in merged], [end for _, end in merged]
 
 
 def apply_event_buffers(results: list[dict[str, object]], minutes: int = 5) -> None:

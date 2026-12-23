@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | 了解现状、启动服务 | [README](README.md) · [旧工具](docs/guides/legacy.md) | [Web 后端](app/server.py) 的 create_server、main |
 | 清单与时间整理 IDX | [分层抽样](surveillance/inventory/build_pilot_sample.py) · [时间归档](surveillance/inventory/classify_by_timestamp.py) | sample_scope、scan_scope、write_plan。只输出归档计划 |
-| 抽帧与运动 PERF、JOB | [共享抽帧](surveillance/video/video_io.py) · [运动预筛](surveillance/analysis/prefilter_low_motion.py) | sample_positions、sample_frames、prefilter_one。预筛追加写入 CSV，续跑按路径跳过 |
+| 抽帧与运动 PERF、JOB | [共享抽帧](surveillance/video/video_io.py) · [运动预筛](surveillance/analysis/prefilter_low_motion.py) · [任务调度](surveillance/jobs/runner.py) · [区间引擎](surveillance/analysis/intervals.py) | sample_positions、sample_frames_with_report、TaskFrameCache、BoundedJobRunner、merged_intervals |
+| 本地索引与缓存 IDX | [SQLite 索引](surveillance/index/store.py) | IndexStore、VideoSnapshot、plan_incremental、export_reports · [索引测试](tests/unit/test_index_store.py) |
 | 评级与保护 SAFE、EVT | [V2.1 指南](docs/guides/v21.md) · [分析器](surveillance/analysis/analyze_v21.py) | base_result、apply_event_buffers、apply_time_clusters、restrict_five_star_to_privacy_occlusion · [评级测试](tests/unit/test_analyze_v21.py) |
 | 人物复核 AI | [模型适配器](vision/mp_persondet.py) · [许可](vision/LICENSE-MediaPipe-PersonDet.txt) · [Apple Vision](vision/person_detect.swift) | 分析器中的 deep_person_worker、apply_deep_person_result。Swift 属于传统扫描路线 |
 | 审核 REV | [四星画册](surveillance/review/build_review_gallery.py) · [多帧卡片](surveillance/review/create_review_gallery.py) · [联系表](surveillance/review/make_contact_sheets.py) | 五星画册由分析器 write_gallery 生成。四星工具默认预期 616 条，按实际批次核对 |
