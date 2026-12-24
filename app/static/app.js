@@ -1,13 +1,37 @@
 const state = {
   folder: "",
   candidates: [],
+  searchQuery: "",
+  reasonFilter: "all",
+  activeTab: "matches",
+  logCount: 0,
+  theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
 };
 
 const folderInput = document.getElementById("folderInput");
 const browseBtn = document.getElementById("browseBtn");
 const openFolderBtn = document.getElementById("openFolderBtn");
 const languageSelect = document.getElementById("languageSelect");
+const themeToggleBtn = document.getElementById("themeToggleBtn");
+const themeToggleLabel = document.getElementById("themeToggleLabel");
 const policyPreset = document.getElementById("policyPreset");
+const presetButtons = Array.from(document.querySelectorAll("#presetGrid .seg-btn"));
+const ruleSummaryText = document.getElementById("ruleSummaryText");
+const toggleSettingsBtn = document.getElementById("toggleSettingsBtn");
+const advancedPanel = document.getElementById("advancedPanel");
+const introHint = document.getElementById("introHint");
+const statsBand = document.getElementById("statsBand");
+const resultsCard = document.getElementById("resultsCard");
+const tabMatchesBtn = document.getElementById("tabMatchesBtn");
+const tabLogBtn = document.getElementById("tabLogBtn");
+const matchesPanel = document.getElementById("matchesPanel");
+const logPanel = document.getElementById("logPanel");
+const tableToolbar = document.getElementById("tableToolbar");
+const logToolbar = document.getElementById("logToolbar");
+const tableCountBadge = document.getElementById("tableCountBadge");
+const logCountBadge = document.getElementById("logCountBadge");
+const resultSearchInput = document.getElementById("resultSearchInput");
+const reasonFilterChips = Array.from(document.querySelectorAll("#reasonFilterChips .chip"));
 const sizeFilterEnabled = document.getElementById("sizeFilterEnabled");
 const thresholdInput = document.getElementById("thresholdInput");
 const emptyFilterEnabled = document.getElementById("emptyFilterEnabled");
@@ -22,6 +46,7 @@ const analyzeBtn = document.getElementById("analyzeBtn");
 const organizeBtn = document.getElementById("organizeBtn");
 const candidateTable = document.getElementById("candidateTable");
 const logList = document.getElementById("logList");
+const clearLogBtn = document.getElementById("clearLogBtn");
 const healthDot = document.getElementById("healthDot");
 const healthText = document.getElementById("healthText");
 const progressBand = document.getElementById("progressBand");
@@ -47,55 +72,57 @@ const metrics = {
 const translations = {
   zh: {
     "app.title": "监控视频整理台",
-    "health.checking": "本地服务检测中",
-    "health.connected": "本地服务已连接",
-    "health.unavailable": "本地服务不可用",
-    "nav.subtitle": "本地整理工具",
-    "nav.source": "目录与规则",
-    "nav.results": "筛选结果",
-    "nav.activity": "操作记录",
-    "nav.modeLabel": "当前模式",
-    "nav.safeMode": "只读预演",
-    "section.scanTitle": "录像查询",
-    "section.scanSubtitle": "按文件属性筛选或预览归档，原片保持不变。",
-    "section.policy": "策略",
-    "section.rules": "筛选规则",
-    "section.scope": "范围",
-    "field.folder": "视频目录",
-    "field.folderPlaceholder": "/Volumes/NAS/监控视频/卧室",
-    "field.policy": "筛选策略",
-    "field.granularity": "整理粒度",
+    "nav.safeMode": "只读模式",
+    "health.checking": "检测中",
+    "health.connected": "服务正常",
+    "health.unavailable": "服务未连接",
+    "theme.dark": "深色",
+    "theme.light": "浅色",
+    "field.folderPlaceholder": "输入或选择监控录像目录，例如 /Volumes/NAS/监控视频/卧室",
+    "field.granularity": "归档方式",
     "field.extensions": "视频格式",
-    "field.protectedKeywords": "附加保护关键词",
-    "field.protectedHint": "用逗号分隔。内置保护词始终生效。",
+    "field.protectedKeywords": "保护关键词",
+    "field.protectedHint": "逗号分隔，内置保护词始终生效",
     "button.browse": "选择目录",
-    "button.openFolder": "打开目录",
-    "button.analyze": "分析目录",
+    "button.openFolder": "在访达中打开目录",
+    "button.analyze": "开始分析",
     "button.organize": "预览归档",
+    "button.settings": "筛选设置",
     "button.pause": "暂停",
     "button.resume": "继续",
     "button.stop": "停止",
-    "preset.balanced": "均衡筛选",
-    "preset.careful": "家庭谨慎",
-    "preset.storage": "空间优先",
-    "preset.archive": "只预览归档",
+    "button.clearLog": "清空记录",
+    "note.readonly": "仅做只读扫描与归档预演，不会移动、修改或删除任何原片。",
+    "section.rules": "命中规则（满足任一即可）",
+    "section.scope": "归档与保护",
+    "preset.balanced": "均衡",
+    "preset.careful": "谨慎",
+    "preset.storage": "省空间",
+    "preset.archive": "仅归档",
     "preset.custom": "自定义",
-    "rule.size": "按大小筛选",
-    "rule.empty": "空文件",
-    "rule.emptyHint": "0 B / 录制失败",
-    "rule.retention": "超过保留期",
-    "rule.static": "首尾帧一致",
+    "summary.size": "≤ {value} MB",
+    "summary.empty": "空文件",
+    "summary.retention": "超 {days} 天",
+    "summary.static": "静止画面",
+    "summary.archiveOnly": "不标记清理",
+    "summary.granularityDay": "按日归档",
+    "summary.granularityMonth": "按月归档",
+    "summary.customTag": "自定义",
+    "rule.size": "小文件（小于等于阈值）",
+    "rule.empty": "空文件（0 B / 录制失败）",
+    "rule.retention": "超过保留天数",
+    "rule.static": "首尾帧静止（需 ffmpeg）",
     "ruleReason.empty": "空文件",
     "ruleReason.old": "过期",
     "ruleReason.size": "小文件",
-    "ruleReason.static": "静态",
+    "ruleReason.static": "静止",
     "unit.days": "天",
-    "granularity.day": "按日归档",
-    "granularity.month": "按月归档",
+    "granularity.day": "按日（年 / 年月 / 年月日）",
+    "granularity.month": "按月（年 / 年月）",
     "progress.ready": "准备分析",
     "progress.processed": "已分析",
     "progress.remaining": "剩余",
-    "progress.candidates": "匹配",
+    "progress.candidates": "命中",
     "progress.waitingStart": "等待开始",
     "phase.queued": "等待分析",
     "phase.collecting": "正在统计视频",
@@ -111,36 +138,37 @@ const translations = {
     "file.paused": "等待继续",
     "file.waiting": "等待文件",
     "metric.videos": "视频总数",
-    "metric.candidates": "匹配数量",
-    "metric.organize": "待整理文件",
-    "metric.candidateSize": "匹配体积",
-    "metric.protected": "受保护",
-    "metric.formats": "格式种类",
-    "panel.candidatesTitle": "匹配视频",
-    "panel.candidatesDesc": "匹配结果仅供查询。实际操作需另行冻结并授权批次，详见 docs/guides/batches.md。",
+    "metric.candidates": "命中待看",
+    "metric.organize": "待归档",
+    "metric.candidateSize": "命中体积",
+    "metric.protected": "已受保护",
+    "metric.formats": "格式数",
+    "panel.candidatesTitle": "命中视频",
+    "panel.candidatesDesc": "结果仅供只读核对。正式归档或清理需按 docs/guides/batches.md 冻结并单独授权。",
     "panel.logTitle": "操作记录",
-    "panel.logDesc": "记录本次查询和归档预演。",
+    "filter.searchPlaceholder": "搜索文件名或日期...",
+    "filter.all": "全部",
     "table.file": "文件",
-    "table.formatDevice": "格式/设备",
     "table.size": "大小",
-    "table.rule": "规则",
-    "table.date": "推断日期",
+    "table.rule": "原因",
+    "table.date": "日期",
     "table.suggestedFolder": "建议归档目录",
-    "table.initial": "还没有分析结果",
-    "table.empty": "没有命中筛选规则的视频",
-    "table.analyzing": "正在分析目录",
-    "log.waiting": "等待操作",
-    "log.needAnalyzeFolder": "请先输入要处理的视频目录",
-    "log.analyzeStarted": "分析任务已启动",
-    "log.analyzeDone": "分析完成：共 {video_count} 个视频，命中 {match_count} 个匹配项。",
+    "table.empty": "当前规则下没有命中任何视频。",
+    "table.analyzing": "正在扫描目录…",
+    "table.noFilter": "当前筛选条件下没有匹配项。",
+    "log.waiting": "暂无操作记录",
+    "log.needAnalyzeFolder": "请先输入或选择要分析的视频目录",
+    "log.analyzeStarted": "已开始只读分析",
+    "log.analyzeDone": "分析完成：共 {video_count} 个视频，命中 {match_count} 项。",
     "log.analyzeFailed": "分析失败",
     "log.reconnecting": "连接中断，正在重连原分析任务。",
-    "log.analyzeStopped": "分析已停止：已分析 {processed}/{total} 个视频，当前命中 {match_count} 个匹配项。",
-    "log.pauseRequested": "分析已请求暂停，当前视频处理完后会停住。",
+    "log.analyzeStopped": "分析已停止：已分析 {processed}/{total} 个视频，当前命中 {match_count} 项。",
+    "log.pauseRequested": "已请求暂停，当前视频处理完后会停住。",
     "log.resumed": "分析已继续。",
-    "log.stopRequested": "分析已请求停止，当前视频处理完后结束。",
-    "log.needOrganizeFolder": "请先输入要整理的视频目录",
-    "log.organizeDone": "归档预演完成，计划 {planned_count} 个，跳过 {skipped_count} 个，冲突 {conflict_count} 个。未移动文件。",
+    "log.stopRequested": "已请求停止，当前视频处理完后结束。",
+    "log.needOrganizeFolder": "请先输入或选择要预览归档的视频目录",
+    "log.organizeDone": "归档预演完成：计划 {planned_count} 个，跳过 {skipped_count} 个，冲突 {conflict_count} 个（未移动文件）。",
+    "log.organizePreviewToggle": "查看 {count} 条预演路径",
     "log.folderPicked": "已选择目录：{folder}",
     "log.needFolderToOpen": "请先输入或选择视频目录",
     "log.folderOpened": "已打开目录：{folder}",
@@ -148,53 +176,55 @@ const translations = {
     "error.requestFailed": "请求失败",
   },
   en: {
-    "app.title": "Surveillance Video Cleanup",
-    "health.checking": "Checking local service",
-    "health.connected": "Local service connected",
-    "health.unavailable": "Local service unavailable",
-    "nav.subtitle": "Local cleanup tool",
-    "nav.source": "Source & Rules",
-    "nav.results": "Search Results",
-    "nav.activity": "Activity",
-    "nav.modeLabel": "Current mode",
-    "nav.safeMode": "Read-only preview",
-    "section.scanTitle": "Recording Search",
-    "section.scanSubtitle": "Filter recordings or preview archiving without changing files.",
-    "section.policy": "Policy",
-    "section.rules": "Filters",
-    "section.scope": "Scope",
-    "field.folder": "Video Folder",
-    "field.folderPlaceholder": "/Volumes/NAS/Surveillance/Bedroom",
-    "field.policy": "Filter Preset",
-    "field.granularity": "Archive By",
-    "field.extensions": "Video Formats",
-    "field.protectedKeywords": "Additional Protected Keywords",
-    "field.protectedHint": "Separate with commas. Built-in protections always apply.",
+    "app.title": "Surveillance Cleanup",
+    "nav.safeMode": "Read-only",
+    "health.checking": "Checking",
+    "health.connected": "Ready",
+    "health.unavailable": "Offline",
+    "theme.dark": "Dark",
+    "theme.light": "Light",
+    "field.folderPlaceholder": "Enter or choose a folder, e.g. /Volumes/NAS/Surveillance/Bedroom",
+    "field.granularity": "Archive structure",
+    "field.extensions": "Video formats",
+    "field.protectedKeywords": "Protected keywords",
+    "field.protectedHint": "Comma-separated (built-in rules always apply)",
     "button.browse": "Choose Folder",
-    "button.openFolder": "Open Folder",
-    "button.analyze": "Analyze Folder",
+    "button.openFolder": "Open folder in Finder",
+    "button.analyze": "Analyze",
     "button.organize": "Preview Archive",
+    "button.settings": "Rules",
     "button.pause": "Pause",
     "button.resume": "Resume",
     "button.stop": "Stop",
+    "button.clearLog": "Clear",
+    "note.readonly": "Read-only scan and archive preview. Original files are never modified or deleted.",
+    "section.rules": "Matching rules (any match triggers)",
+    "section.scope": "Archive & protection",
     "preset.balanced": "Balanced",
-    "preset.careful": "Careful Home",
-    "preset.storage": "Storage First",
+    "preset.careful": "Careful",
+    "preset.storage": "Storage",
     "preset.archive": "Archive Only",
     "preset.custom": "Custom",
-    "rule.size": "Size Filter",
-    "rule.empty": "Empty Files",
-    "rule.emptyHint": "0 B / failed recording",
-    "rule.retention": "Older Than",
-    "rule.static": "First/Last Frame Match",
+    "summary.size": "≤ {value} MB",
+    "summary.empty": "Empty",
+    "summary.retention": "> {days}d",
+    "summary.static": "Static",
+    "summary.archiveOnly": "No cleanup flags",
+    "summary.granularityDay": "By day",
+    "summary.granularityMonth": "By month",
+    "summary.customTag": "Custom",
+    "rule.size": "Small files (at or below limit)",
+    "rule.empty": "Empty files (0 B / failed)",
+    "rule.retention": "Older than retention days",
+    "rule.static": "Static first/last frame (ffmpeg)",
     "ruleReason.empty": "Empty",
     "ruleReason.old": "Expired",
     "ruleReason.size": "Small",
     "ruleReason.static": "Static",
     "unit.days": "days",
-    "granularity.day": "By Day",
-    "granularity.month": "By Month",
-    "progress.ready": "Ready to analyze",
+    "granularity.day": "By Day (YYYY / YYYYMM / YYYYMMDD)",
+    "granularity.month": "By Month (YYYY / YYYYMM)",
+    "progress.ready": "Ready",
     "progress.processed": "Processed",
     "progress.remaining": "Remaining",
     "progress.candidates": "Matches",
@@ -206,43 +236,44 @@ const translations = {
     "phase.paused": "Paused",
     "phase.stopping": "Stopping",
     "phase.stopped": "Stopped",
-    "phase.done": "Analysis complete",
-    "phase.error": "Analysis failed",
+    "phase.done": "Done",
+    "phase.error": "Failed",
     "file.done": "Analysis complete",
     "file.stopped": "Analysis stopped",
-    "file.paused": "Waiting to resume",
+    "file.paused": "Paused",
     "file.waiting": "Waiting for file",
-    "metric.videos": "Total Videos",
+    "metric.videos": "Total",
     "metric.candidates": "Matches",
-    "metric.organize": "Need Archive",
+    "metric.organize": "To Archive",
     "metric.candidateSize": "Matched Size",
     "metric.protected": "Protected",
     "metric.formats": "Formats",
-    "panel.candidatesTitle": "Matching Videos",
-    "panel.candidatesDesc": "Read-only results. File operations need a separately approved frozen batch. See docs/guides/batches.md.",
-    "panel.logTitle": "Activity Log",
-    "panel.logDesc": "Analysis and archive previews for this session.",
+    "panel.candidatesTitle": "Matches",
+    "panel.candidatesDesc": "Read-only preview. Real file changes require a separately approved batch (docs/guides/batches.md).",
+    "panel.logTitle": "Activity",
+    "filter.searchPlaceholder": "Search filename or date...",
+    "filter.all": "All",
     "table.file": "File",
-    "table.formatDevice": "Format / Device",
     "table.size": "Size",
-    "table.rule": "Rule",
-    "table.date": "Inferred Date",
-    "table.suggestedFolder": "Suggested Archive Folder",
-    "table.initial": "No analysis results yet",
-    "table.empty": "No videos matched the cleanup rules",
-    "table.analyzing": "Analyzing folder",
-    "log.waiting": "Waiting for action",
-    "log.needAnalyzeFolder": "Enter a video folder first",
-    "log.analyzeStarted": "Analysis started",
+    "table.rule": "Reason",
+    "table.date": "Date",
+    "table.suggestedFolder": "Suggested Folder",
+    "table.empty": "No videos matched the current rules.",
+    "table.analyzing": "Scanning folder…",
+    "table.noFilter": "No items match this filter.",
+    "log.waiting": "No activity yet",
+    "log.needAnalyzeFolder": "Enter or choose a video folder first",
+    "log.analyzeStarted": "Read-only analysis started",
     "log.analyzeDone": "Analysis complete: {video_count} videos, {match_count} matches.",
     "log.analyzeFailed": "Analysis failed",
     "log.reconnecting": "Connection lost. Reconnecting to the same job.",
     "log.analyzeStopped": "Analysis stopped: processed {processed}/{total} videos, {match_count} matches so far.",
-    "log.pauseRequested": "Pause requested; analysis will pause after the current video.",
+    "log.pauseRequested": "Pause requested; will pause after the current video.",
     "log.resumed": "Analysis resumed.",
-    "log.stopRequested": "Stop requested; analysis will finish the current video and stop.",
-    "log.needOrganizeFolder": "Enter a video folder to archive",
-    "log.organizeDone": "Archive preview complete. Planned {planned_count}, skipped {skipped_count}, conflicts {conflict_count}. No files moved.",
+    "log.stopRequested": "Stop requested; will finish the current video and stop.",
+    "log.needOrganizeFolder": "Enter or choose a video folder to preview archiving",
+    "log.organizeDone": "Archive preview complete: planned {planned_count}, skipped {skipped_count}, conflicts {conflict_count} (no files moved).",
+    "log.organizePreviewToggle": "Show {count} planned paths",
     "log.folderPicked": "Selected folder: {folder}",
     "log.needFolderToOpen": "Enter or choose a video folder first",
     "log.folderOpened": "Opened folder: {folder}",
@@ -277,71 +308,27 @@ const serverErrorTranslations = {
 };
 
 const commonExtensions = [
-  ".3g2",
-  ".3gp",
-  ".264",
-  ".asf",
-  ".avi",
-  ".dav",
-  ".flv",
-  ".h264",
-  ".h265",
-  ".hevc",
-  ".m2ts",
-  ".m4v",
-  ".mjpeg",
-  ".mjpg",
-  ".mkv",
-  ".mp4",
-  ".mpeg",
-  ".mpg",
-  ".mts",
-  ".mov",
-  ".ts",
-  ".vob",
-  ".webm",
+  ".3g2", ".3gp", ".264", ".asf", ".avi", ".dav", ".flv", ".h264",
+  ".h265", ".hevc", ".m2ts", ".m4v", ".mjpeg", ".mjpg", ".mkv", ".mp4",
+  ".mpeg", ".mpg", ".mts", ".mov", ".ts", ".vob", ".webm",
 ].join(", ");
 
 const presets = {
   careful: {
-    size: true,
-    threshold: 0.5,
-    empty: true,
-    retention: false,
-    retentionDays: 365,
-    static: false,
-    staticThreshold: 1.2,
-    granularity: "day",
+    size: true, threshold: 0.5, empty: true, retention: false,
+    retentionDays: 365, static: false, staticThreshold: 1.2, granularity: "day",
   },
   balanced: {
-    size: true,
-    threshold: 1.0,
-    empty: true,
-    retention: false,
-    retentionDays: 180,
-    static: false,
-    staticThreshold: 2.0,
-    granularity: "day",
+    size: true, threshold: 1.0, empty: true, retention: false,
+    retentionDays: 180, static: false, staticThreshold: 2.0, granularity: "day",
   },
   storage: {
-    size: true,
-    threshold: 3.0,
-    empty: true,
-    retention: true,
-    retentionDays: 180,
-    static: true,
-    staticThreshold: 2.0,
-    granularity: "month",
+    size: true, threshold: 3.0, empty: true, retention: true,
+    retentionDays: 180, static: true, staticThreshold: 2.0, granularity: "month",
   },
   archive: {
-    size: false,
-    threshold: 1.0,
-    empty: false,
-    retention: false,
-    retentionDays: 365,
-    static: false,
-    staticThreshold: 2.0,
-    granularity: "day",
+    size: false, threshold: 1.0, empty: false, retention: false,
+    retentionDays: 365, static: false, staticThreshold: 2.0, granularity: "day",
   },
 };
 
@@ -363,25 +350,80 @@ function t(key, values = {}) {
 }
 
 function localizeServerError(message) {
-  if (currentLanguage() === "zh") {
-    return message;
-  }
-  if (serverErrorTranslations[message]) {
-    return serverErrorTranslations[message];
-  }
+  if (currentLanguage() === "zh") return message;
+  if (serverErrorTranslations[message]) return serverErrorTranslations[message];
   const invalidFormat = message.match(/^视频格式无效: (.+)$/);
-  if (invalidFormat) {
-    return `Invalid video format: ${invalidFormat[1]}`;
-  }
+  if (invalidFormat) return `Invalid video format: ${invalidFormat[1]}`;
   const openerMissing = message.match(/^找不到 (.+)，无法打开目录$/);
-  if (openerMissing) {
-    return `${openerMissing[1]} was not found, so the folder cannot be opened`;
-  }
+  if (openerMissing) return `${openerMissing[1]} was not found, so the folder cannot be opened`;
   const internalError = message.match(/^处理失败: (.+)$/);
-  if (internalError) {
-    return `Processing failed: ${internalError[1]}`;
-  }
+  if (internalError) return `Processing failed: ${internalError[1]}`;
   return message;
+}
+
+function applyTheme(theme) {
+  const next = theme === "dark" ? "dark" : "light";
+  state.theme = next;
+  document.documentElement.dataset.theme = next;
+  themeToggleBtn.setAttribute("aria-checked", next === "dark" ? "true" : "false");
+  themeToggleLabel.textContent = next === "dark" ? t("theme.light") : t("theme.dark");
+}
+
+function toggleTheme() {
+  const next = state.theme === "dark" ? "light" : "dark";
+  localStorage.setItem("videoCleanupTheme", next);
+  applyTheme(next);
+}
+
+function revealResults() {
+  introHint.hidden = true;
+  resultsCard.hidden = false;
+}
+
+function switchTab(tab) {
+  state.activeTab = tab === "log" ? "log" : "matches";
+  const isMatches = state.activeTab === "matches";
+  tabMatchesBtn.classList.toggle("is-active", isMatches);
+  tabMatchesBtn.setAttribute("aria-selected", isMatches ? "true" : "false");
+  tabLogBtn.classList.toggle("is-active", !isMatches);
+  tabLogBtn.setAttribute("aria-selected", !isMatches ? "true" : "false");
+  matchesPanel.hidden = !isMatches;
+  logPanel.hidden = isMatches;
+  tableToolbar.hidden = !isMatches || !state.candidates.length;
+  logToolbar.hidden = isMatches;
+}
+
+function updateRuleSummary() {
+  const parts = [];
+  if (policyPreset.value === "custom") {
+    parts.push(t("summary.customTag"));
+  }
+  if (sizeFilterEnabled.checked) {
+    parts.push(t("summary.size", { value: thresholdInput.value || "1.0" }));
+  }
+  if (emptyFilterEnabled.checked) {
+    parts.push(t("summary.empty"));
+  }
+  if (retentionFilterEnabled.checked) {
+    parts.push(t("summary.retention", { days: retentionDaysInput.value || "180" }));
+  }
+  if (staticFilterEnabled.checked) {
+    parts.push(t("summary.static"));
+  }
+  if (!sizeFilterEnabled.checked && !emptyFilterEnabled.checked && !retentionFilterEnabled.checked && !staticFilterEnabled.checked) {
+    parts.push(t("summary.archiveOnly"));
+  }
+  parts.push(organizeGranularity.value === "month" ? t("summary.granularityMonth") : t("summary.granularityDay"));
+  ruleSummaryText.textContent = parts.join(" · ");
+}
+
+function syncPresetCards() {
+  const active = policyPreset.value;
+  presetButtons.forEach((btn) => {
+    const selected = btn.dataset.preset === active;
+    btn.classList.toggle("is-active", selected);
+    btn.setAttribute("aria-checked", selected ? "true" : "false");
+  });
 }
 
 function applyLanguage(language) {
@@ -394,6 +436,10 @@ function applyLanguage(language) {
   document.querySelectorAll("[data-i18n-placeholder]").forEach((node) => {
     node.setAttribute("placeholder", t(node.dataset.i18nPlaceholder));
   });
+  document.querySelectorAll("[data-i18n-title]").forEach((node) => {
+    node.setAttribute("title", t(node.dataset.i18nTitle));
+  });
+  applyTheme(state.theme);
   if (state.healthStatus) {
     healthText.textContent = t(`health.${state.healthStatus}`);
   }
@@ -404,12 +450,13 @@ function applyLanguage(language) {
   }
   if (state.hasAnalysis || state.candidates.length) {
     renderCandidates(state.candidates);
-  } else {
-    setCandidateEmpty(state.candidateEmptyKey || "table.initial");
+  } else if (state.candidateEmptyKey) {
+    setCandidateEmpty(state.candidateEmptyKey);
   }
   if (!state.currentAnalyzeJob && !state.lastProgress) {
     pauseAnalyzeBtn.textContent = t("button.pause");
   }
+  updateRuleSummary();
 }
 
 function changeLanguage(language) {
@@ -433,18 +480,88 @@ async function api(path, payload) {
   return data;
 }
 
-function addLog(text, muted = false) {
-  if (logList.firstElementChild?.classList.contains("muted")) {
+function formatClock() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+}
+
+function addLog(text, isWarn = false, previewItems = null, openTab = false) {
+  revealResults();
+  if (logList.firstElementChild?.classList.contains("log-empty")) {
     logList.innerHTML = "";
   }
   const item = document.createElement("div");
-  item.className = `log-item${muted ? " muted" : ""}`;
-  item.textContent = text;
+  item.className = `log-item${isWarn ? " is-warn" : ""}`;
+
+  const timeEl = document.createElement("span");
+  timeEl.className = "log-time";
+  timeEl.textContent = formatClock();
+
+  const textEl = document.createElement("div");
+  textEl.className = "log-text";
+  textEl.textContent = text;
+
+  item.appendChild(timeEl);
+  item.appendChild(textEl);
+
+  if (Array.isArray(previewItems) && previewItems.length > 0) {
+    const details = document.createElement("details");
+    details.className = "log-preview-details";
+    details.open = true;
+    const summary = document.createElement("summary");
+    summary.textContent = t("log.organizePreviewToggle", { count: previewItems.length });
+    const list = document.createElement("ul");
+    list.className = "log-preview-list";
+    previewItems.forEach((entry) => {
+      const li = document.createElement("li");
+      li.textContent = `${entry.from} → ${entry.to}`;
+      list.appendChild(li);
+    });
+    details.appendChild(summary);
+    details.appendChild(list);
+    item.appendChild(details);
+  }
+
   logList.prepend(item);
+  state.logCount += 1;
+  logCountBadge.textContent = String(state.logCount);
+  logCountBadge.hidden = false;
+  clearLogBtn.hidden = false;
+  if (openTab) {
+    switchTab("log");
+  }
+}
+
+function clearLogs() {
+  logList.innerHTML = `<div class="log-empty">${escapeHtml(t("log.waiting"))}</div>`;
+  state.logCount = 0;
+  logCountBadge.hidden = true;
+  clearLogBtn.hidden = true;
 }
 
 function formatSize(sizeMb) {
-  return `${sizeMb.toFixed(3)} MB`;
+  if (sizeMb === 0) return "0 B";
+  if (sizeMb < 0.01) return `${Math.round(sizeMb * 1024)} KB`;
+  return `${sizeMb.toFixed(2)} MB`;
+}
+
+function formatTotalSize(summary, matches = []) {
+  const gb = Number(summary.match_size_gb || 0);
+  if (gb > 0) return `${gb} GB`;
+  const totalMb = matches.reduce((sum, item) => sum + Number(item.size_mb || 0), 0);
+  if (totalMb <= 0) return "0 B";
+  return formatSize(totalMb);
+}
+
+function splitPath(fullPath) {
+  const normalized = String(fullPath || "");
+  const slashIndex = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  if (slashIndex === -1) return { name: normalized, dir: "" };
+  return {
+    name: normalized.slice(slashIndex + 1),
+    dir: normalized.slice(0, slashIndex),
+  };
 }
 
 function formatReasons(item) {
@@ -458,15 +575,16 @@ function formatReasons(item) {
   const tags = reasons
     .map((reason) => `<span class="tag">${labels[reason] || escapeHtml(reason)}</span>`)
     .join("");
-  const staticScore = item.static_score == null ? "" : `<span class="subtle">diff ${item.static_score.toFixed(3)}</span>`;
+  const staticScore = item.static_score == null ? "" : `<span class="subtle">diff ${item.static_score.toFixed(2)}</span>`;
   return `<div class="reason-stack">${tags}${staticScore}</div>`;
 }
 
-function updateMetrics(summary) {
+function updateMetrics(summary, matches = []) {
+  statsBand.hidden = false;
   metrics.videos.textContent = summary.video_count;
   metrics.candidates.textContent = summary.match_count;
   metrics.organize.textContent = summary.organize_count;
-  metrics.candidateSize.textContent = `${summary.match_size_gb} GB`;
+  metrics.candidateSize.textContent = formatTotalSize(summary, matches);
   metrics.protected.textContent = summary.protected_count ?? 0;
   metrics.formats.textContent = Object.keys(summary.extension_counts || {}).length;
 }
@@ -520,6 +638,10 @@ function updateActionState() {
   protectedKeywordsInput.disabled = busy;
   organizeGranularity.disabled = busy;
   policyPreset.disabled = busy;
+  presetButtons.forEach((btn) => {
+    btn.disabled = busy;
+  });
+  updateRuleSummary();
 }
 
 function setBusy(isBusy) {
@@ -534,10 +656,7 @@ function formatElapsed(seconds) {
   if (currentLanguage() === "en") {
     return minutes > 0 ? `${minutes}m ${rest}s` : `${rest}s`;
   }
-  if (minutes > 0) {
-    return `${minutes}分${rest}秒`;
-  }
-  return `${rest}秒`;
+  return minutes > 0 ? `${minutes}分${rest}秒` : `${rest}秒`;
 }
 
 function renderProgress(status) {
@@ -547,7 +666,7 @@ function renderProgress(status) {
   const total = Number(status.total || 0);
   const processed = Number(status.processed || 0);
   const percent = total > 0 ? Math.min(100, Math.round((processed / total) * 100)) : 0;
-  progressTitle.textContent = total > 0 ? `${phaseText} ${percent}%` : phaseText;
+  progressTitle.textContent = total > 0 ? `${phaseText} · ${percent}%` : phaseText;
   progressTime.textContent = formatElapsed(status.elapsed_seconds);
   progressBar.style.width = `${percent}%`;
   progressProcessed.textContent = processed;
@@ -564,55 +683,76 @@ function renderProgress(status) {
   updateActionState();
 }
 
-function setCandidateEmpty(messageKey) {
-  state.candidates = [];
-  state.candidateEmptyKey = messageKey;
-  candidateTable.innerHTML = `
-    <tr class="empty-row">
-      <td colspan="6">${escapeHtml(t(messageKey))}</td>
-    </tr>
-  `;
+function setCandidateEmpty(key) {
+  state.candidateEmptyKey = key;
+  if (key !== "table.noFilter") {
+    state.candidates = [];
+    tableToolbar.hidden = true;
+    tableCountBadge.hidden = true;
+  }
+  candidateTable.innerHTML = `<tr class="empty-row"><td colspan="5">${escapeHtml(t(key))}</td></tr>`;
+}
+
+function filteredCandidates(items) {
+  const query = state.searchQuery.trim().toLowerCase();
+  const reason = state.reasonFilter;
+  return items.filter((item) => {
+    if (reason !== "all" && !(item.match_reasons || []).includes(reason)) {
+      return false;
+    }
+    if (!query) return true;
+    const haystack = `${item.path || ""} ${item.inferred_date || ""} ${item.suggested_folder || ""} ${item.device_hint || ""}`.toLowerCase();
+    return haystack.includes(query);
+  });
 }
 
 function renderCandidates(items) {
+  revealResults();
   state.candidates = items;
   if (!items.length) {
-    setCandidateEmpty(state.hasAnalysis ? "table.empty" : state.candidateEmptyKey || "table.initial");
+    setCandidateEmpty(state.hasAnalysis ? "table.empty" : state.candidateEmptyKey || "table.empty");
     return;
   }
 
-  candidateTable.innerHTML = items
-    .map(
-      (item) => `
+  const visible = filteredCandidates(items);
+  tableCountBadge.hidden = false;
+  tableCountBadge.textContent = visible.length === items.length ? String(items.length) : `${visible.length}/${items.length}`;
+  tableToolbar.hidden = state.activeTab !== "matches";
+
+  if (!visible.length) {
+    setCandidateEmpty("table.noFilter");
+    return;
+  }
+
+  candidateTable.innerHTML = visible
+    .map((item) => {
+      const { name, dir } = splitPath(item.path);
+      const ext = item.extension || "";
+      const device = item.device_hint || t("device.generic");
+      const meta = [ext, device, item.modified_at].filter(Boolean).join(" · ");
+      return `
         <tr>
           <td>
             <div class="file-main">
-              <div class="file-path">${escapeHtml(item.path)}</div>
-              <div class="file-meta">${escapeHtml(item.modified_at)}</div>
+              <div class="file-name">${escapeHtml(name)}</div>
+              <div class="file-sub">${escapeHtml(meta)}${dir ? ` · ${escapeHtml(dir)}` : ""}</div>
             </div>
           </td>
-          <td>
-            <div class="reason-stack">
-              <span class="tag">${escapeHtml(item.extension || "")}</span>
-              <span class="subtle">${escapeHtml(item.device_hint || t("device.generic"))}</span>
-            </div>
-          </td>
-          <td><span class="tag">${formatSize(item.size_mb)}</span></td>
+          <td class="size-cell">${formatSize(item.size_mb)}</td>
           <td>${formatReasons(item)}</td>
-          <td>${escapeHtml(item.inferred_date)}</td>
+          <td class="subtle">${escapeHtml(item.inferred_date)}</td>
           <td><span class="mono">${escapeHtml(item.suggested_folder)}</span></td>
         </tr>
-      `
-    )
+      `;
+    })
     .join("");
 }
 
 function applyPreset(name) {
   const preset = presets[name];
-  if (!preset) {
-    return;
-  }
+  if (!preset) return;
   state.applyingPreset = true;
+  policyPreset.value = name;
   sizeFilterEnabled.checked = preset.size;
   thresholdInput.value = preset.threshold.toFixed(1);
   emptyFilterEnabled.checked = preset.empty;
@@ -622,18 +762,20 @@ function applyPreset(name) {
   staticThresholdInput.value = preset.staticThreshold.toFixed(1);
   organizeGranularity.value = preset.granularity;
   state.applyingPreset = false;
+  syncPresetCards();
   updateActionState();
 }
 
 function markCustom() {
   if (!state.applyingPreset) {
     policyPreset.value = "custom";
+    syncPresetCards();
   }
   updateActionState();
 }
 
 function escapeHtml(value) {
-  return value
+  return String(value)
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
@@ -644,9 +786,7 @@ function escapeHtml(value) {
 async function checkHealth() {
   try {
     const response = await fetch("/api/health");
-    if (!response.ok) {
-      throw new Error();
-    }
+    if (!response.ok) throw new Error();
     healthDot.className = "status-dot ok";
     state.healthStatus = "connected";
     healthText.textContent = t("health.connected");
@@ -660,7 +800,7 @@ async function checkHealth() {
 async function analyze() {
   const folder = folderValue();
   if (!folder) {
-    addLog(t("log.needAnalyzeFolder"), true);
+    addLog(t("log.needAnalyzeFolder"), true, null, true);
     return;
   }
 
@@ -669,10 +809,19 @@ async function analyze() {
     state.analyzeTimer = null;
   }
   state.analyzePollFailures = 0;
+  state.searchQuery = "";
+  state.reasonFilter = "all";
+  resultSearchInput.value = "";
+  reasonFilterChips.forEach((chip) => {
+    chip.classList.toggle("is-active", chip.dataset.reason === "all");
+  });
+
   setBusy(true);
   try {
     state.hasAnalysis = false;
     state.candidates = [];
+    revealResults();
+    switchTab("matches");
     setCandidateEmpty("table.analyzing");
     addLog(t("log.analyzeStarted"));
     const status = await api("/api/analyze/start", analysisPayload(folder));
@@ -681,7 +830,7 @@ async function analyze() {
     renderProgress(status);
     pollAnalyze(status.job_id);
   } catch (error) {
-    addLog(error.message, true);
+    addLog(error.message, true, null, true);
     state.currentAnalyzeJob = null;
     setBusy(false);
   }
@@ -700,7 +849,7 @@ async function pollAnalyze(jobId) {
     renderProgress(status);
     if (status.state === "done") {
       state.hasAnalysis = true;
-      updateMetrics(status.result.summary);
+      updateMetrics(status.result.summary, status.result.matches);
       renderCandidates(status.result.matches);
       addLog(t("log.analyzeDone", status.result.summary));
       state.currentAnalyzeJob = null;
@@ -715,7 +864,7 @@ async function pollAnalyze(jobId) {
     }
     if (status.state === "stopped") {
       state.hasAnalysis = true;
-      updateMetrics(status.result.summary);
+      updateMetrics(status.result.summary, status.result.matches);
       renderCandidates(status.result.matches);
       addLog(
         t("log.analyzeStopped", {
@@ -748,9 +897,7 @@ async function pollAnalyze(jobId) {
 
 async function controlAnalyze(action) {
   const jobId = state.currentAnalyzeJob;
-  if (!jobId) {
-    return;
-  }
+  if (!jobId) return;
   try {
     const status = await api("/api/analyze/control", { job_id: jobId, action });
     renderProgress(status);
@@ -769,16 +916,15 @@ async function controlAnalyze(action) {
 async function organize() {
   const folder = folderValue();
   if (!folder) {
-    addLog(t("log.needOrganizeFolder"), true);
+    addLog(t("log.needOrganizeFolder"), true, null, true);
     return;
   }
   setBusy(true);
   try {
     const result = await api("/api/organize", organizePayload(folder));
-    for (const item of result.preview) addLog(item.from + " → " + item.to);
-    addLog(t("log.organizeDone", result));
+    addLog(t("log.organizeDone", result), false, result.preview, true);
   } catch (error) {
-    addLog(error.message, true);
+    addLog(error.message, true, null, true);
   } finally {
     setBusy(false);
   }
@@ -792,7 +938,7 @@ async function pickFolder() {
     state.folder = result.folder;
     addLog(t("log.folderPicked", { folder: result.folder }));
   } catch (error) {
-    addLog(error.message, true);
+    addLog(error.message, true, null, true);
   } finally {
     setBusy(false);
   }
@@ -801,7 +947,7 @@ async function pickFolder() {
 async function openFolder() {
   const folder = folderValue();
   if (!folder) {
-    addLog(t("log.needFolderToOpen"), true);
+    addLog(t("log.needFolderToOpen"), true, null, true);
     return;
   }
   setBusy(true);
@@ -809,29 +955,56 @@ async function openFolder() {
     const result = await api("/api/open-folder", { folder });
     addLog(t("log.folderOpened", { folder: result.opened }));
   } catch (error) {
-    addLog(error.message, true);
+    addLog(error.message, true, null, true);
   } finally {
     setBusy(false);
   }
 }
 
+themeToggleBtn.addEventListener("click", toggleTheme);
+toggleSettingsBtn.addEventListener("click", () => {
+  const opening = advancedPanel.hidden;
+  advancedPanel.hidden = !opening;
+  toggleSettingsBtn.setAttribute("aria-expanded", opening ? "true" : "false");
+  toggleSettingsBtn.classList.toggle("is-open", opening);
+});
+tabMatchesBtn.addEventListener("click", () => switchTab("matches"));
+tabLogBtn.addEventListener("click", () => switchTab("log"));
 browseBtn.addEventListener("click", pickFolder);
 openFolderBtn.addEventListener("click", openFolder);
 folderInput.addEventListener("input", updateActionState);
 languageSelect.addEventListener("change", (event) => changeLanguage(event.target.value));
 policyPreset.addEventListener("change", () => applyPreset(policyPreset.value));
+presetButtons.forEach((btn) => {
+  btn.addEventListener("click", () => {
+    if (!btn.disabled) applyPreset(btn.dataset.preset);
+  });
+});
 analyzeBtn.addEventListener("click", analyze);
 pauseAnalyzeBtn.addEventListener("click", () => {
   controlAnalyze(state.analyzeState === "paused" ? "resume" : "pause");
 });
 stopAnalyzeBtn.addEventListener("click", () => controlAnalyze("stop"));
 organizeBtn.addEventListener("click", organize);
-sizeFilterEnabled.addEventListener("change", () => {
-  markCustom();
+clearLogBtn.addEventListener("click", clearLogs);
+
+resultSearchInput.addEventListener("input", (event) => {
+  state.searchQuery = event.target.value;
+  if (state.candidates.length) renderCandidates(state.candidates);
 });
-staticFilterEnabled.addEventListener("change", () => {
-  markCustom();
+
+reasonFilterChips.forEach((chip) => {
+  chip.addEventListener("click", () => {
+    state.reasonFilter = chip.dataset.reason;
+    reasonFilterChips.forEach((btn) => {
+      btn.classList.toggle("is-active", btn === chip);
+    });
+    if (state.candidates.length) renderCandidates(state.candidates);
+  });
 });
+
+sizeFilterEnabled.addEventListener("change", markCustom);
+staticFilterEnabled.addEventListener("change", markCustom);
 emptyFilterEnabled.addEventListener("change", markCustom);
 retentionFilterEnabled.addEventListener("change", markCustom);
 thresholdInput.addEventListener("input", markCustom);
