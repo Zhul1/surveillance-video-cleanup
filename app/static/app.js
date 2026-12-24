@@ -78,7 +78,7 @@ const translations = {
     "health.unavailable": "服务未连接",
     "theme.dark": "深色",
     "theme.light": "浅色",
-    "field.folderPlaceholder": "输入或选择监控录像目录，例如 /Volumes/NAS/监控视频/卧室",
+    "field.folderPlaceholder": "输入或选择监控录像目录，例如 /Volumes/TV_Shows/监控视频/卧室",
     "field.granularity": "归档方式",
     "field.extensions": "视频格式",
     "field.protectedKeywords": "保护关键词",
@@ -183,7 +183,7 @@ const translations = {
     "health.unavailable": "Offline",
     "theme.dark": "Dark",
     "theme.light": "Light",
-    "field.folderPlaceholder": "Enter or choose a folder, e.g. /Volumes/NAS/Surveillance/Bedroom",
+    "field.folderPlaceholder": "Enter or choose a folder, e.g. /Volumes/TV_Shows/监控视频/卧室",
     "field.granularity": "Archive structure",
     "field.extensions": "Video formats",
     "field.protectedKeywords": "Protected keywords",
@@ -305,6 +305,24 @@ const serverErrorTranslations = {
   "删除列表格式不正确": "Invalid delete list",
   "删除模式无效": "Invalid delete mode",
   "未找到接口": "API endpoint not found",
+  "请选择 /Volumes 下的具体目录": "Please select a specific folder under /Volumes",
+  "outside authorized camera directories": "Selected folder is outside authorized camera directories (only /Volumes/Videos/监控视频/客厅, /Volumes/TV_Shows/监控视频/卧室, their subfolders, or local folders are allowed)",
+  "expected NAS mount missing": "Expected NAS mount is missing; please mount the share first",
+  "unexpected SMB mount or share": "Unexpected SMB mount or share detected; access blocked",
+  "camera root unavailable": "Authorized camera root directory is unavailable",
+  "symlink or unexpected mount in path": "Path contains a symlink or unexpected mount point",
+  "local output required": "Only local directories or authorized camera directories are allowed",
+  "parent traversal is forbidden": "Parent directory traversal (..) is not allowed",
+};
+
+const zhServerErrorTranslations = {
+  "outside authorized camera directories": "所选目录不在已授权的监控目录范围内（仅支持 /Volumes/Videos/监控视频/客厅、/Volumes/TV_Shows/监控视频/卧室 及其子目录，或本机目录）",
+  "expected NAS mount missing": "未检测到预期的 NAS 挂载卷，请先挂载后再试",
+  "unexpected SMB mount or share": "检测到非预期的 SMB 挂载或共享来源，已阻止访问",
+  "camera root unavailable": "授权监控根目录不可用或无法访问",
+  "symlink or unexpected mount in path": "路径中包含符号链接或跨挂载点目录，已阻止扫描",
+  "local output required": "仅允许访问本机目录或已授权的监控目录",
+  "parent traversal is forbidden": "路径中不允许包含 .. 上级目录跳转",
 };
 
 const commonExtensions = [
@@ -350,7 +368,7 @@ function t(key, values = {}) {
 }
 
 function localizeServerError(message) {
-  if (currentLanguage() === "zh") return message;
+  if (currentLanguage() === "zh") return zhServerErrorTranslations[message] || message;
   if (serverErrorTranslations[message]) return serverErrorTranslations[message];
   const invalidFormat = message.match(/^视频格式无效: (.+)$/);
   if (invalidFormat) return `Invalid video format: ${invalidFormat[1]}`;

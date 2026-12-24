@@ -18,14 +18,14 @@ from datetime import datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 from urllib.parse import urlparse
 
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from surveillance.safety.paths import local_path, source_root
+from surveillance.safety.paths import local_path
 from surveillance.safety.policy import PROTECTED_KEYWORDS
 
 
@@ -143,6 +143,34 @@ def json_response(handler: BaseHTTPRequestHandler, payload: dict, status: HTTPSt
     handler.wfile.write(body)
 
 
+def _validate_volume_folder(path: Path, volumes_root: Path = Path("/Volumes")) -> Path:
+    rel_parts = path.relative_to(volumes_root).parts
+    if not rel_parts:
+        raise ValueError("请选择 /Volumes 下的具体目录")
+    mount_root = volumes_root / rel_parts[0]
+    try:
+        mount_info = mount_root.lstat()
+    except FileNotFoundError as exc:
+        raise ValueError("文件夹不存在") from exc
+    if stat.S_ISLNK(mount_info.st_mode):
+        raise ValueError("symlink or unexpected mount in path")
+    if not stat.S_ISDIR(mount_info.st_mode):
+        raise ValueError("输入路径不是文件夹")
+    device = mount_info.st_dev
+    current = mount_root
+    for part in rel_parts[1:]:
+        current /= part
+        try:
+            info = current.lstat()
+        except FileNotFoundError as exc:
+            raise ValueError("文件夹不存在") from exc
+        if stat.S_ISLNK(info.st_mode) or info.st_dev != device:
+            raise ValueError("symlink or unexpected mount in path")
+    if not path.is_dir():
+        raise ValueError("输入路径不是文件夹")
+    return path
+
+
 def sanitize_folder(raw_path: str) -> Path:
     if not isinstance(raw_path, str) or not raw_path:
         raise ValueError("请输入文件夹路径")
@@ -150,9 +178,8 @@ def sanitize_folder(raw_path: str) -> Path:
     if ".." in path.parts or any(part.casefold() in IGNORE_DIR_NAMES for part in path.parts):
         raise ValueError("此目录不允许扫描")
     if path.is_relative_to("/Volumes"):
-        source_root(path)
-    else:
-        path = local_path(path)
+        return _validate_volume_folder(path)
+    path = local_path(path)
     if not path.exists():
         raise ValueError("文件夹不存在")
     if not path.is_dir():
@@ -248,12 +275,18 @@ def default_cleanup_options(**overrides) -> CleanupOptions:
     return CleanupOptions(**data)
 
 
-def iter_videos(base_dir: Path, extensions: set[str] | None = None) -> Iterable[Path]:
+def iter_videos(
+    base_dir: Path,
+    extensions: set[str] | None = None,
+    should_stop: Callable[[], bool] | None = None,
+) -> Iterable[Path]:
     allowed_extensions = extensions or VIDEO_EXTENSIONS
     if base_dir.is_symlink() or any(part.casefold() in IGNORE_DIR_NAMES for part in base_dir.parts):
         raise ValueError("此目录不允许扫描")
     device = base_dir.stat().st_dev
     for root, dirnames, filenames in os.walk(base_dir):
+        if should_stop and should_stop():
+            return
         root_path = Path(root)
         dirnames[:] = [
             name for name in dirnames
@@ -261,7 +294,9 @@ def iter_videos(base_dir: Path, extensions: set[str] | None = None) -> Iterable[
             and not (root_path / name).is_symlink()
             and (root_path / name).stat().st_dev == device
         ]
-        for filename in filenames:
+        for index, filename in enumerate(filenames):
+            if should_stop and index % 50 == 0 and should_stop():
+                return
             path = root_path / filename
             if path.suffix.lower() not in allowed_extensions or path.is_symlink():
                 continue
@@ -335,8 +370,58 @@ def ffmpeg_tools_available() -> bool:
     return shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
 
+CURRENT_ANALYZE_JOB_ID = threading.local()
+
+
+def run_job_subprocess(command: list[str], *, timeout: int, text: bool = False) -> subprocess.CompletedProcess:
+    job_id = getattr(CURRENT_ANALYZE_JOB_ID, "job_id", None)
+    if not job_id:
+        return subprocess.run(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=text,
+            timeout=timeout,
+        )
+    empty = "" if text else b""
+    with ANALYZE_JOBS_LOCK:
+        job = ANALYZE_JOBS.get(job_id)
+        if job is not None and job.get("control") == "stop":
+            return subprocess.CompletedProcess(command, -1, empty, empty)
+    proc = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=text,
+    )
+    terminate_now = False
+    with ANALYZE_JOBS_LOCK:
+        job = ANALYZE_JOBS.get(job_id)
+        if job is not None and job.get("control") == "stop":
+            terminate_now = True
+        elif job is not None:
+            job["active_proc"] = proc
+    if terminate_now:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise
+    finally:
+        with ANALYZE_JOBS_LOCK:
+            job = ANALYZE_JOBS.get(job_id)
+            if job is not None and job.get("active_proc") is proc:
+                job["active_proc"] = None
+    return subprocess.CompletedProcess(command, proc.returncode, stdout, stderr)
+
+
 def probe_duration(path: Path) -> float | None:
-    proc = subprocess.run(
+    proc = run_job_subprocess(
         [
             "ffprobe",
             "-v",
@@ -347,10 +432,8 @@ def probe_duration(path: Path) -> float | None:
             "default=noprint_wrappers=1:nokey=1",
             str(path),
         ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
         timeout=10,
+        text=True,
     )
     if proc.returncode != 0:
         return None
@@ -362,7 +445,7 @@ def probe_duration(path: Path) -> float | None:
 
 
 def probe_frame_count(path: Path) -> int | None:
-    proc = subprocess.run(
+    proc = run_job_subprocess(
         [
             "ffprobe",
             "-v",
@@ -376,10 +459,8 @@ def probe_frame_count(path: Path) -> int | None:
             "default=noprint_wrappers=1:nokey=1",
             str(path),
         ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
         timeout=15,
+        text=True,
     )
     if proc.returncode != 0:
         return None
@@ -401,10 +482,8 @@ def frame_filter(prefix: str = "") -> str:
 
 
 def read_frame_from_command(command: list[str]) -> bytes | None:
-    proc = subprocess.run(
+    proc = run_job_subprocess(
         command,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
         timeout=20,
     )
     expected_size = STATIC_FRAME_WIDTH * STATIC_FRAME_HEIGHT * 3
@@ -748,6 +827,7 @@ def prune_analyze_jobs() -> None:
 def control_analyze_job(job_id: str, action: str) -> dict:
     if action not in {"pause", "resume", "stop"}:
         raise ValueError("分析控制命令无效")
+    active_proc = None
     with ANALYZE_JOBS_LOCK:
         job = ANALYZE_JOBS.get(job_id)
         if not job:
@@ -767,7 +847,20 @@ def control_analyze_job(job_id: str, action: str) -> dict:
             job["control"] = "stop"
             job["state"] = "stopping"
             job["phase"] = "stopping"
-        return job_payload(job)
+            active_proc = job.get("active_proc")
+        payload = job_payload(job)
+    if active_proc is not None and active_proc.poll() is None:
+        try:
+            active_proc.terminate()
+        except OSError:
+            pass
+    return payload
+
+
+def is_analyze_stopped(job_id: str) -> bool:
+    with ANALYZE_JOBS_LOCK:
+        job = ANALYZE_JOBS.get(job_id)
+        return job is None or job.get("control") == "stop"
 
 
 def wait_for_analyze_control(job_id: str) -> str:
@@ -799,6 +892,7 @@ def run_analyze_job(
     static_threshold: float,
     options: CleanupOptions | None = None,
 ) -> None:
+    CURRENT_ANALYZE_JOB_ID.job_id = job_id
     try:
         if options is None:
             options = default_cleanup_options(
@@ -811,35 +905,50 @@ def run_analyze_job(
             raise ValueError("首尾帧检测需要安装 ffmpeg 和 ffprobe")
         threshold_bytes = int(options.threshold_mb * 1024 * 1024)
         update_analyze_job(job_id, state="running", phase="collecting", current_path="")
-        video_paths = list(iter_videos(base_dir, options.extensions))
-        update_analyze_job(job_id, phase="analyzing", total=len(video_paths), processed=0)
-        entries: list[VideoEntry] = []
+        video_paths: list[Path] = []
         stopped = False
-
-        for index, path in enumerate(video_paths, 1):
-            if wait_for_analyze_control(job_id) == "stop":
+        for path in iter_videos(
+            base_dir,
+            options.extensions,
+            should_stop=lambda: is_analyze_stopped(job_id),
+        ):
+            if is_analyze_stopped(job_id):
                 stopped = True
                 break
-            entry = build_entry(
-                base_dir,
-                path,
-                threshold_bytes,
-                options.use_size_filter,
-                options.use_static_filter,
-                options.static_threshold,
-                options,
-            )
-            entries.append(entry)
-            with ANALYZE_JOBS_LOCK:
-                job = ANALYZE_JOBS.get(job_id)
-                if not job:
-                    return
-                job["processed"] = index
-                job["current_path"] = str(path)
-                if entry.is_match:
-                    job["match_count"] = job.get("match_count", 0) + 1
-                if job.get("control") == "stop":
+            video_paths.append(path)
+            if len(video_paths) == 1 or len(video_paths) % 50 == 0:
+                update_analyze_job(job_id, total=len(video_paths), current_path=str(path))
+        if not stopped and is_analyze_stopped(job_id):
+            stopped = True
+        entries: list[VideoEntry] = []
+
+        if not stopped:
+            update_analyze_job(job_id, phase="analyzing", total=len(video_paths), processed=0)
+            for index, path in enumerate(video_paths, 1):
+                if wait_for_analyze_control(job_id) == "stop":
                     stopped = True
+                    break
+                entry = build_entry(
+                    base_dir,
+                    path,
+                    threshold_bytes,
+                    options.use_size_filter,
+                    options.use_static_filter,
+                    options.static_threshold,
+                    options,
+                )
+                with ANALYZE_JOBS_LOCK:
+                    job = ANALYZE_JOBS.get(job_id)
+                    if not job:
+                        return
+                    if job.get("control") == "stop":
+                        stopped = True
+                        break
+                    entries.append(entry)
+                    job["processed"] = index
+                    job["current_path"] = str(path)
+                    if entry.is_match:
+                        job["match_count"] = job.get("match_count", 0) + 1
         entries.sort(key=lambda item: item.path)
         result = format_analysis_result(
             base_dir,
@@ -872,6 +981,7 @@ def run_analyze_job(
     except Exception as exc:
         update_analyze_job(job_id, state="error", phase="error", error=str(exc), current_path="", finished_at=time.monotonic())
     finally:
+        CURRENT_ANALYZE_JOB_ID.job_id = None
         prune_analyze_jobs()
 
 

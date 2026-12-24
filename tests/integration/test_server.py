@@ -6,6 +6,8 @@ import shutil
 import errno
 import os
 import subprocess
+import sys
+import threading
 import time
 from unittest.mock import Mock, patch
 from pathlib import Path
@@ -414,3 +416,152 @@ def test_query_cannot_override_shared_protection():
     from surveillance.safety.policy import PROTECTED_KEYWORDS
     for keyword in (*PROTECTED_KEYWORDS, "custom"):
         assert keyword in server.protection_reasons_for(Path(f"{keyword.upper()}_2024010100.mp4"), ["custom"])
+
+
+def test_stop_interrupts_collecting_phase(tmp_path):
+    entered = threading.Event()
+    release = threading.Event()
+
+    def slow_iter_videos(base_dir, extensions=None, should_stop=None):
+        yield tmp_path / "2024010100_a.mp4"
+        entered.set()
+        for _ in range(100):
+            if should_stop and should_stop():
+                return
+            if release.wait(0.02):
+                return
+        yield tmp_path / "2024010100_b.mp4"
+
+    with patch("app.server.iter_videos", side_effect=slow_iter_videos):
+        status = start_analyze_job(
+            tmp_path,
+            threshold_mb=1.0,
+            use_size_filter=True,
+            use_static_filter=False,
+            static_threshold=2.0,
+        )
+        job_id = status["job_id"]
+        assert entered.wait(timeout=2.0)
+        control_analyze_job(job_id, "stop")
+        for _ in range(40):
+            status = get_analyze_job(job_id)
+            if status["state"] == "stopped":
+                break
+            time.sleep(0.05)
+        release.set()
+
+    assert status["state"] == "stopped", status.get("error")
+    assert status["processed"] == 0
+
+
+def test_stop_terminates_active_subprocess(tmp_path):
+    video = tmp_path / "2024010100_a.mp4"
+    video.write_bytes(b"0" * 16)
+    started = threading.Event()
+
+    def fake_build_entry(*args, **kwargs):
+        started.set()
+        proc_result = server.run_job_subprocess(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            timeout=30,
+        )
+        assert proc_result.returncode != 0
+        return server.VideoEntry(
+            path=str(video),
+            size_bytes=16,
+            size_mb=0.0,
+            extension=".mp4",
+            device_hint="通用",
+            age_days=0,
+            modified_at="2024-01-01 00:00:00",
+            inferred_date="2024-01-01",
+            year="2024",
+            month="202401",
+            day="20240101",
+            suggested_folder=str(tmp_path),
+            needs_organize=False,
+            protect_reasons=[],
+            is_protected=False,
+            is_match=False,
+            match_reasons=[],
+            static_score=None,
+            static_checked=True,
+        )
+
+    with patch("app.server.build_entry", side_effect=fake_build_entry):
+        status = start_analyze_job(
+            tmp_path,
+            threshold_mb=1.0,
+            use_size_filter=True,
+            use_static_filter=False,
+            static_threshold=2.0,
+        )
+        job_id = status["job_id"]
+        assert started.wait(timeout=2.0)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with server.ANALYZE_JOBS_LOCK:
+                has_proc = server.ANALYZE_JOBS[job_id].get("active_proc") is not None
+            if has_proc:
+                break
+            time.sleep(0.02)
+        control_analyze_job(job_id, "stop")
+        for _ in range(40):
+            status = get_analyze_job(job_id)
+            if status["state"] == "stopped":
+                break
+            time.sleep(0.05)
+
+    assert status["state"] == "stopped", status.get("error")
+    assert status["processed"] == 0
+
+
+@unittest.skipUnless(shutil.which("node"), "Node required for the localization test")
+def test_localize_server_error_covers_authorized_directory_error():
+    source = (server.STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    start = source.index("const serverErrorTranslations = {")
+    end = source.index("const commonExtensions = [")
+    snippet = source[start:end]
+    loc_fn = source[source.index("function localizeServerError(message)"):source.index("function applyTheme(")]
+    script = f"""
+const assert = require('node:assert/strict');
+let lang = 'zh';
+function currentLanguage() {{ return lang; }}
+{snippet}
+{loc_fn}
+assert.match(localizeServerError('outside authorized camera directories'), /已授权的监控目录/);
+lang = 'en';
+assert.match(localizeServerError('outside authorized camera directories'), /outside authorized camera directories/);
+"""
+    subprocess.run(["node", "-e", script], check=True, timeout=10)
+
+
+def test_validate_volume_folder_allows_any_mounted_volume_but_rejects_unsafe_paths(tmp_path):
+    import pytest
+
+    volumes = tmp_path / "Volumes"
+    share = volumes / "NAS_Share" / "监控视频" / "书房"
+    share.mkdir(parents=True)
+    assert server._validate_volume_folder(share, volumes_root=volumes) == share
+    assert server._validate_volume_folder(volumes / "NAS_Share", volumes_root=volumes) == volumes / "NAS_Share"
+
+    with pytest.raises(ValueError, match="具体目录"):
+        server._validate_volume_folder(volumes, volumes_root=volumes)
+
+    link_volume = volumes / "Macintosh HD"
+    link_volume.symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="symlink"):
+        server._validate_volume_folder(link_volume, volumes_root=volumes)
+
+    nested_link = share / "jump"
+    nested_link.symlink_to(tmp_path)
+    with pytest.raises(ValueError, match="symlink"):
+        server._validate_volume_folder(nested_link, volumes_root=volumes)
+
+    regular_file = share / "clip.mp4"
+    regular_file.write_bytes(b"0")
+    with pytest.raises(ValueError, match="不是文件夹"):
+        server._validate_volume_folder(regular_file, volumes_root=volumes)
+
+    with pytest.raises(ValueError, match="不允许扫描"):
+        server.sanitize_folder(str(share / "#recycle"))
