@@ -92,3 +92,19 @@ def test_legacy_timestamp_execute_rejected_before_scan(monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="Preview only"):
         classify.main()
     assert not list(tmp_path.iterdir())
+
+
+def test_new_output_dir_skips_mkdir_for_existing_parents(tmp_path, monkeypatch):
+    real_mkdir = paths.os.mkdir
+    attempted = []
+
+    def guarded_mkdir(name, mode=0o700, dir_fd=None):
+        attempted.append(name)
+        if name != "run":
+            raise PermissionError(1, "Operation not permitted", name)
+        return real_mkdir(name, mode=mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(paths.os, "mkdir", guarded_mkdir)
+    run = paths.new_output_dir(tmp_path / "run")
+    assert run.is_dir()
+    assert attempted == ["run"]

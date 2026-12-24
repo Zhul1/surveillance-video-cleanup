@@ -113,12 +113,16 @@ def _directory(path: Path, *, create=False):
     parent = os.open("/", flags)
     try:
         for name in path.parts[1:]:
-            if create:
+            try:
+                child = os.open(name, flags, dir_fd=parent)
+            except FileNotFoundError:
+                if not create:
+                    raise
                 try:
                     os.mkdir(name, mode=0o700, dir_fd=parent)
                 except FileExistsError:
                     pass
-            child = os.open(name, flags, dir_fd=parent)
+                child = os.open(name, flags, dir_fd=parent)
             os.close(parent)
             parent = child
             if os.fstat(parent).st_dev != device:
