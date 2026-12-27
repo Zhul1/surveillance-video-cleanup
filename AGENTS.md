@@ -6,7 +6,8 @@
 
 - **第一阶段（SAFE、ENG、Web 轮询与任务回收）**：已完成，通过合成数据与模拟挂载回归。
 - **第二阶段（IDX、JOB、PERF）**：核心模块已实现并接入预筛与 V2.1 分析（`surveillance/index/store.py`、`surveillance/jobs/runner.py`、`surveillance/video/video_io.py`、`surveillance/analysis/intervals.py`），第二至五阶段尚未整体验收。
-- **Web 界面**：近期已简化工作台布局并支持浅色/深色主题切换（`app/static/`），当前仍与 V2.1 内容分析相互独立，仅作查询与只读预演。
+- **Web 界面**：已简化工作台布局并支持浅色/深色主题切换（`app/static/`），当前仍与 V2.1 内容分析相互独立，仅作查询与只读预演。
+- **ChronoCam 独立 MVP 与 NAS 试验**：与原有五阶段计划分别验收，仅只读显式选定目录、输出留在本机工作目录，不改变原流程授权，也不能向旧批次工具签发执行权限。已实现本机 MVP（`surveillance/chronocam/`、`app/chronocam/`）、成长精选/自适应补帧试点（`vision/family_pose.swift`、`pose_cache.py`、`highlights.py`、`adaptive.py`、`indexed.py`）与 NAS 只读单摄像头离线容器试验（`nas/`、`surveillance/chronocam/nas.py`）；生产断连、TB 规模、儿童识别准确性、全天吞吐与长期定时调度尚未验收。
 
 ## 仓库结构
 
@@ -20,13 +21,25 @@
 ├── requirements-dev.txt            # 开发与测试依赖
 ├── app/                            # 本机 Web 服务（无 --help，直接运行即启动服务）
 │   ├── server.py                   # HTTP 服务、只读查询、预演与任务调度接口
-│   └── static/                     # 前端静态资源（index.html, app.js, styles.css，含主题切换）
+│   ├── static/                     # 主工作台静态资源（index.html, app.js, styles.css，含主题切换）
+│   └── chronocam/                  # ChronoCam 复核与家庭精选前端（index.html, family.html, cam.js, cam.css）
 ├── surveillance/                   # 核心 Python 业务包（禁止导入时启动进程、访问 NAS 或写文件）
 │   ├── analysis/                   # 视频分析与预筛
 │   │   ├── analyze_v21.py          # V2.1 分级、保护规则、人物复核与报告/画册生成（支持 --index-db）
 │   │   ├── prefilter_low_motion.py # 运动预筛（接入有界调度与 --index-db 增量缓存）
 │   │   ├── intervals.py            # 合并重叠保护区间与时间扫描引擎（merged_intervals）
 │   │   └── scan_videos.py          # 传统扫描与仅预演移动逻辑
+│   ├── chronocam/                  # ChronoCam 独立 MVP、成长精选与 NAS 离线工作进程
+│   │   ├── __main__.py             # CLI 入口（扫描、分析、复核服务与子命令分发）
+│   │   ├── sources.py              # 目录扫描、范围校验与米家时间戳解析
+│   │   ├── media.py                # 运动检测、可选 ONNX/音频信号与 FFmpeg 流复制剪切
+│   │   ├── pipeline.py             # 多进程任务调度、断点续跑、重试与报告生成
+│   │   ├── storage.py              # SQLite 快照、事件索引与人工标记存储
+│   │   ├── metrics.py              # 性能采样与基准统计
+│   │   ├── web.py                  # ChronoCam 本机复核服务（配合 review_panel.py 与 app/chronocam/）
+│   │   ├── adaptive.py             # 自适应补帧采样（配合 indexed.py 关键帧读取）
+│   │   ├── pose_cache.py           # 家庭姿态提取缓存（配合 highlights.py 成长精选排序）
+│   │   └── nas.py                  # NAS 单摄像头只读离线分析工作进程
 │   ├── index/                      # 本地持久化索引与增量缓存
 │   │   └── store.py                # SQLite 存储（IndexStore, VideoSnapshot, 增量规划与报告导出）
 │   ├── inventory/                  # 清单抽样与时间归档计划
@@ -45,21 +58,23 @@
 │   │   └── policy.py               # 保护关键词与安全策略常量
 │   └── video/                      # 共享视频读取与抽帧缓存
 │       └── video_io.py             # 统一抽帧、TaskFrameCache 与读帧报告
-├── scripts/                        # 兼容旧入口与运维脚本
-│   ├── *.py                        # 转发至 surveillance.* 的 CLI 兼容包装
+├── nas/                            # NAS 离线只读容器构建与启动（Dockerfile, build.sh, package.sh, chronocam.sh, deps.lock）
+├── scripts/                        # 兼容旧入口、ChronoCam 辅助与运维脚本
+│   ├── *.py                        # 转发至 surveillance.* 的 CLI 兼容包装，以及 chronocam_demo.py、install_chronocam.py
 │   ├── move_by_size.sh             # 按大小移动脚本（测试/预演须设 DRY_RUN=1）
 │   ├── sort_into_months.sh         # 按月份归档脚本（测试/预演须设 DRY_RUN=1）
 │   └── run_monthly_cleanup.sh      # 月度清理驱动（测试/预演须设 MOVE_DRY_RUN=1）
-├── vision/                         # 视觉人物检测模型适配与许可
+├── vision/                         # 视觉人物与姿态检测适配与许可
 │   ├── mp_persondet.py             # MediaPipe PersonDet ONNX 适配器
 │   ├── LICENSE-MediaPipe-PersonDet.txt
-│   └── person_detect.swift         # macOS Apple Vision 检测源码（传统扫描路线）
+│   ├── person_detect.swift         # macOS Apple Vision 检测源码（传统扫描路线）
+│   └── family_pose.swift           # macOS Apple Vision 家庭姿态提取源码（成长精选试点）
 ├── tests/                          # 自动化测试（仅使用合成数据、临时目录与模拟挂载）
-│   ├── unit/                       # 单元测试（安全规则、V2.1、批次、路径、索引、调度、抽帧/区间等）
-│   └── integration/                # 集成测试（端到端审计批次、二阶段流水线、CLI 入口、Web 与 Shell）
+│   ├── unit/                       # 单元测试（安全规则、V2.1、批次、路径、索引、调度、抽帧/区间、ChronoCam、自适应、精选、NAS 等）
+│   └── integration/                # 集成测试（端到端审计批次、二阶段流水线、ChronoCam 流水线、CLI 入口、Web 与 Shell）
 ├── docs/                           # 需求与操作指南
 │   ├── requirements.md             # 需求规格、保护基线与分阶段验收状态
-│   └── guides/                     # batches.md（冻结与恢复）、v21.md（V2.1 分析）、legacy.md（旧工具）
+│   └── guides/                     # batches.md、v21.md、legacy.md、chronocam.md、nas.md
 ├── examples/                       # 配置示例
 │   └── config.env.example          # Shell 脚本环境变量样例
 └── data/                           # 本机私有数据目录（仅 README.md 受版本控制，产物/权重勿入 Git）
@@ -84,9 +99,11 @@
 ```bash
 .venv/bin/python -m pytest -q
 node --check app/static/app.js
+node --check app/chronocam/cam.js
 sh -n scripts/move_by_size.sh
 sh -n scripts/sort_into_months.sh
 bash -n scripts/run_monthly_cleanup.sh
+sh -n nas/build.sh nas/package.sh nas/chronocam.sh
 git diff --check
 ```
 
