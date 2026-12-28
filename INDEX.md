@@ -1,5 +1,7 @@
 # Agent 任务索引
 
+[架构更新方案](docs/architecture-proposal.md) · 讨论稿，尚未实施。
+
 成长精选试点见 [姿态提取](vision/family_pose.swift)、[缓存](surveillance/chronocam/pose_cache.py)、[排序](surveillance/chronocam/highlights.py)、[画册](app/chronocam/family.html) 和 [测试](tests/unit/test_family_highlights.py)。
 
 先读 [操作边界](AGENTS.md)。按下表定位实现和测试，避免扫描私有数据。需求编号对应 [升级需求](docs/requirements.md)，表中列出的是当前代码入口。旧流程第一阶段已完成，V2.1 跨批次保护依赖显式上下文表。ChronoCam 独立管理只读录像库和事件副本，不改变原流程授权。
