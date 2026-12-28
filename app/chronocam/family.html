@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file: 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>ChronoCam · 成长精选</title>
+<style>
+body{font:16px/1.55 system-ui;color:#173d3c;margin:auto;max-width:1120px;padding:12px;background:#f1f5f4}h1{font-size:26px;margin:10px 0}p{margin:6px 0}nav{background:#144748;color:white;padding:12px;position:sticky;top:0;z-index:3;border-radius:10px}
+button,a,select,input{font:inherit;border:1px solid #bbcfce;background:white;color:#145e59;padding:6px 10px;border-radius:6px;text-decoration:none;cursor:pointer;margin:3px}input{width:75px}article{background:white;margin:20px 0;border-radius:12px;overflow:hidden}header,footer{padding:12px}header a{float:right}section{display:grid;grid-template-columns:repeat(3,1fr);gap:2px}figure{margin:0;position:relative}img{width:100%;display:block;cursor:zoom-in;aspect-ratio:16/9}span{position:absolute;bottom:3px;left:3px;color:white;background:#183130c9;padding:0 6px;font-size:13px;pointer-events:none}.hit{background:#93550d}button.on{background:#087463;color:white}button:disabled{opacity:.45}dialog{width:min(1060px,90vw);padding:6px;border:0}dialog img{cursor:zoom-out}dialog::backdrop{background:#000b}small{display:block}aside{text-align:center}@media(max-width:650px){section{grid-template-columns:repeat(2,1fr)}body{font-size:14px}button,select,input{padding:4px}}
+</style>
+<h1>ChronoCam · 成长精选</h1>
+<p>先找孩子成长、亲子互动和值得重看的瞬间。相似片段只选最有意义的一段。也请检查孩子独自玩耍的录像。</p>
+<small>仅按人物线索安排查看顺序。橙色标出建议查看的时点，区间仅供预演，无法据此判断年龄或关系。声音和普通运动不参与排序。异常样本单独保护。</small>
+<nav><div id="summary"></div>
+<select id="filter"><option value="">全部录像</option><option value="top">优先复核</option><option value="childhint">身高差或比例线索</option><option value="near">靠近或互动线索</option><option value="single">无多人线索</option><option value="dup">相似待核</option><option value="failed">异常保护</option><option value="child">已选孩子片段</option><option value="chosen">全部精选</option><option value="todo">未标记</option></select>
+<select id="month"><option value="">全部月份</option></select><select id="room"><option value="">两个房间</option><option>客厅</option><option>卧室</option></select><input id="num" placeholder="编号" type="number"><button id="reset">重置筛选</button><button id="save">导出标记</button><small id="status"></small></nav>
+<p>仅记录本机复核意见，未选或跳过都不会删除原片。结束前请导出标记备份。</p>
+<main id="list"></main><aside><button id="prev">上一页</button><b id="pages"></b><button id="next">下一页</button></aside><dialog id="zoom"></dialog>
+<script>
+const rows=RECORDS,$=id=>document.getElementById(id),key='ChronoCam-family-BATCH_ID';
+let marks={},page=0,persist=true;
+try{marks=JSON.parse(localStorage.getItem(key)||'{}')}catch{persist=false}
+for(const m of [...new Set(rows.map(r=>r.month))].sort())$('month').add(new Option(m,m));
+const topRows=rows.filter(r=>r.shortlist);
+const chosen=r=>['child','other'].includes(marks[r.id]);
+const size=a=>(a.reduce((s,r)=>s+r.size,0)/1e6).toFixed(1);
+function render(){
+const keep=rows.filter(chosen),value=$('filter').value;
+const filtered=rows.filter(r=>(!$('month').value||r.month===$('month').value)&&(!$('room').value||r.room===$('room').value)&&(!$('num').value||r.id===+$('num').value)&&(!value||({top:r.shortlist,childhint:r.hints.small.length||r.hints.proportion.length,near:r.hints.near.length||r.hints.reach.length,single:!r.hints.multi.length,dup:r.duplicate,failed:r.failed})[value]||value==='child'&&marks[r.id]==='child'||value==='chosen'&&chosen(r)||value==='todo'&&!marks[r.id]));
+page=Math.min(page,Math.max(0,Math.ceil(filtered.length/6)-1));
+$('summary').textContent='初筛 '+topRows.length+' 条 / '+size(topRows)+' MB　·　已选 '+keep.length+' 条 · '+size(keep)+' MB　/　样本 '+size(rows)+' MB　·　未标记 '+rows.filter(r=>!marks[r.id]).length+' 条';
+$('status').textContent='当前筛选 '+filtered.length+' 条 · '+size(filtered)+' MB　'+(persist?'标记仅存于此浏览器':'临时标记，请在关闭前导出');
+$('list').innerHTML=filtered.slice(page*6,page*6+6).map(r=>`<article><header><a href="${r.uri}" target="_blank" rel="noreferrer">看原片</a><b>#${r.id}　${r.room}　${r.date}</b><br>${r.shortlist?'优先复核 · ':''}${r.reason}${r.duplicate?' · 近似 #'+r.duplicate:''}${r.interval.length?' · 建议看 '+r.interval.join('–')+' 秒':''} · ${size([r])} MB</header><section>${r.frames.map(t=>`<figure><img alt="#${r.id} · ${t} 秒" loading="lazy" src="audit/${r.id}-${t}.jpg"><span class="${r.interval.length&&r.focus===t?'hit':''}">${t} 秒</span></figure>`).join('')}</section><footer>${Object.entries({child:'孩子精选',other:'其他珍贵回忆',skip:'跳过','':'撤销'}).map(([k,v])=>`<button data-id="${r.id}" data-tag="${k}" class="${k&&marks[r.id]===k?'on':''}">${v}</button>`).join('')}</footer></article>`).join('')||'没有符合条件的录像';
+$('pages').textContent=(page+1)+' / '+Math.max(1,Math.ceil(filtered.length/6));$('prev').disabled=!page;$('next').disabled=(page+1)*6>=filtered.length;
+}
+$('list').onclick=e=>{const b=e.target;if(b.tagName==='IMG'){$('zoom').replaceChildren(b.cloneNode(),document.createTextNode(b.alt));$('zoom').showModal();return}if(!b.dataset.id)return;
+if(b.dataset.tag)marks[b.dataset.id]=b.dataset.tag;else delete marks[b.dataset.id];try{localStorage.setItem(key,JSON.stringify(marks))}catch{persist=false}render()};
+$('zoom').onclick=()=>$('zoom').close();
+function go(p){page=p;render();scrollTo(0,0)}
+for(const k of ['filter','room','num','month'])$(k).oninput=()=>go(0);
+$('reset').onclick=()=>{for(const k of ['filter','room','num','month'])$(k).value='';go(0)};
+$('next').onclick=()=>go(page+1);$('prev').onclick=()=>go(page-1);
+$('save').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({batch:key,marks,sourceAction:'none'},null,2)],{type:'application/json'}));a.download='成长精选标记.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),3000)};
+render()
+</script></html>

@@ -236,5 +236,93 @@ class V21RulesTest(unittest.TestCase):
         self.assertEqual(privacy["star_rating"], 5)
 
 
+def test_error_exclusion_retains_closed_edges_and_independent_coverage():
+    t = int((AS_OF - dt.timedelta(days=100)).timestamp())
+    def clip(n):
+        return v21.base_result(row(f"/x/clip_{t+n*60}.mp4"), AS_OF, static_metrics())
+    def check(mode):
+        clips = [clip(n) for n in range(40)]
+        err = v21.base_result(row(f"/x/err_{t+20*60}.mp4"), AS_OF, None, "broken")
+        if mode == "bound":
+            err["_protected_until"] = clips[21]["_start"]
+        if mode == "unknown":
+            err["_start"] = None
+        v21.apply_event_buffers([*clips, err], 5)
+        assert not err["coverage_complete"]
+        return clips
+    clips = check("bound")
+    assert clips[14]["event_buffer_protected"] and clips[26]["event_buffer_protected"]
+    assert not clips[13]["event_buffer_protected"] and clips[27]["coverage_complete"]
+    clips = check("unbounded")
+    assert clips[13]["coverage_complete"] and not clips[14]["coverage_complete"]
+    assert not clips[30]["coverage_complete"]
+    assert not any(c["coverage_complete"] for c in check("unknown"))
+
+
+def test_protected_duration_requires_consistent_packet_evidence(tmp_path):
+    import json
+    path = tmp_path / "synthetic.mp4"
+    path.write_bytes(b"test")
+    data = {"format":{"duration":"1"}, "streams":[{"duration":"1","start_time":"0","nb_frames":"1"}],
+            "packets":[{"pts_time":"0","duration_time":"1"}]}
+    with patch.object(v21.subprocess, "run") as run:
+        run.return_value.stderr = b""
+        run.return_value.stdout = json.dumps(data)
+        assert v21.protected_duration(path) == 2
+        data["streams"][0]["nb_frames"] = "2"
+        run.return_value.stdout = json.dumps(data)
+        assert v21.protected_duration(path) is None
+
+
+def test_untrusted_packet_times_cannot_limit_protection(tmp_path):
+    import json
+
+    path = tmp_path / "bad.mp4"
+    path.write_bytes(b"test")
+    with patch.object(v21.subprocess, "run") as run:
+        run.return_value.stderr = b""
+        for start, pts, length in [("nan", 0, 1), (0, 1, 0), (0, 2, -1), (0, 0.5, 0.5)]:
+            run.return_value.stdout = json.dumps({
+                "format": {"duration": 1},
+                "streams": [{"duration": 1, "start_time": start, "nb_frames": 1}],
+                "packets": [{"pts_time": pts, "duration_time": length}],
+            })
+            assert v21.protected_duration(path) is None
+
+
+def test_failed_model_cannot_supply_a_trusted_end(tmp_path):
+    t = int((AS_OF - dt.timedelta(days=100)).timestamp())
+    path = tmp_path / f"failed_{t}.mp4"
+    path.write_bytes(b"test")
+    with patch.object(v21, "validate_video_path", return_value=path):
+        for duration in (None, 121):
+            err = v21.base_result(row(str(path)), AS_OF, static_metrics(), "model failed")
+            clips = [v21.base_result(row(f"/x/c_{t+i*60}.mp4"), AS_OF, static_metrics())
+                     for i in range(20)]
+            with patch.object(v21, "protected_duration", return_value=duration):
+                v21.bound_errors([err])
+            v21.apply_event_buffers([err, *clips])
+            assert not err["coverage_complete"]
+            if duration is None:
+                assert clips[12]["coverage_issue"] == "unbounded_error"
+            else:
+                assert clips[7]["event_buffer_protected"]
+                assert not clips[8]["event_buffer_protected"]
+                assert clips[12]["coverage_complete"]
+
+
+def test_ffprobe_exclusion_on_synthetic_video(tmp_path):
+    import shutil
+    import subprocess
+    import pytest
+
+    if not all(shutil.which(name) for name in ("ffmpeg", "ffprobe")):
+        pytest.skip("FFmpeg unavailable")
+    path = tmp_path / "synthetic.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    "testsrc2=s=160x90:d=2:r=10", "-c:v", "libx264", str(path)], check=True)
+    assert v21.protected_duration(path) == 3
+
+
 if __name__ == "__main__":
     unittest.main()

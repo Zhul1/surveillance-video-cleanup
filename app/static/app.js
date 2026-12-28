@@ -1,9 +1,17 @@
 const state = {
   folder: "",
   candidates: [],
+  allEntries: [],
+  diagnostics: null,
+  entriesTruncated: false,
+  lastResult: null,
   searchQuery: "",
   reasonFilter: "all",
+  sortBy: "path",
   activeTab: "matches",
+  selectedPaths: new Set(),
+  visibleItems: [],
+  previewIndex: -1,
   logCount: 0,
   theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
 };
@@ -23,16 +31,49 @@ const introHint = document.getElementById("introHint");
 const statsBand = document.getElementById("statsBand");
 const resultsCard = document.getElementById("resultsCard");
 const tabMatchesBtn = document.getElementById("tabMatchesBtn");
+const tabAllBtn = document.getElementById("tabAllBtn");
 const tabLogBtn = document.getElementById("tabLogBtn");
 const matchesPanel = document.getElementById("matchesPanel");
 const logPanel = document.getElementById("logPanel");
 const tableToolbar = document.getElementById("tableToolbar");
 const logToolbar = document.getElementById("logToolbar");
 const tableCountBadge = document.getElementById("tableCountBadge");
+const allCountBadge = document.getElementById("allCountBadge");
 const logCountBadge = document.getElementById("logCountBadge");
+const diagnosticBanner = document.getElementById("diagnosticBanner");
+const selectionBar = document.getElementById("selectionBar");
+const selectionInfo = document.getElementById("selectionInfo");
+const selectAllCheckbox = document.getElementById("selectAllCheckbox");
+const clearSelectionBtn = document.getElementById("clearSelectionBtn");
+const exportSelectionBtn = document.getElementById("exportSelectionBtn");
+const batchDeletePlanBtn = document.getElementById("batchDeletePlanBtn");
+const previewModal = document.getElementById("previewModal");
+const previewTitle = document.getElementById("previewTitle");
+const previewMeta = document.getElementById("previewMeta");
+const previewVideo = document.getElementById("previewVideo");
+const previewFallback = document.getElementById("previewFallback");
+const previewFallbackOpenBtn = document.getElementById("previewFallbackOpenBtn");
+const previewPath = document.getElementById("previewPath");
+const previewPrevBtn = document.getElementById("previewPrevBtn");
+const previewNextBtn = document.getElementById("previewNextBtn");
+const previewCounter = document.getElementById("previewCounter");
+const previewToggleSelectBtn = document.getElementById("previewToggleSelectBtn");
+const previewRevealBtn = document.getElementById("previewRevealBtn");
+const previewOpenExternalBtn = document.getElementById("previewOpenExternalBtn");
+const closePreviewBtn = document.getElementById("closePreviewBtn");
+const deletePlanModal = document.getElementById("deletePlanModal");
+const deletePlanSummary = document.getElementById("deletePlanSummary");
+const deletePlanPaths = document.getElementById("deletePlanPaths");
+const copyDeletePlanBtn = document.getElementById("copyDeletePlanBtn");
+const downloadDeletePlanBtn = document.getElementById("downloadDeletePlanBtn");
+const revealFirstSelectedBtn = document.getElementById("revealFirstSelectedBtn");
+const closeDeletePlanBtn = document.getElementById("closeDeletePlanBtn");
+const closeDeletePlanOkBtn = document.getElementById("closeDeletePlanOkBtn");
 const resultSearchInput = document.getElementById("resultSearchInput");
+const sortSelect = document.getElementById("sortSelect");
 const reasonFilterChips = Array.from(document.querySelectorAll("#reasonFilterChips .chip"));
 const sizeFilterEnabled = document.getElementById("sizeFilterEnabled");
+const sizeOperatorSelect = document.getElementById("sizeOperatorSelect");
 const thresholdInput = document.getElementById("thresholdInput");
 const emptyFilterEnabled = document.getElementById("emptyFilterEnabled");
 const retentionFilterEnabled = document.getElementById("retentionFilterEnabled");
@@ -100,7 +141,7 @@ const translations = {
     "preset.storage": "省空间",
     "preset.archive": "仅归档",
     "preset.custom": "自定义",
-    "summary.size": "≤ {value} MB",
+    "summary.size": "{op} {value} MB",
     "summary.empty": "空文件",
     "summary.retention": "超 {days} 天",
     "summary.static": "静止画面",
@@ -108,14 +149,35 @@ const translations = {
     "summary.granularityDay": "按日归档",
     "summary.granularityMonth": "按月归档",
     "summary.customTag": "自定义",
-    "rule.size": "小文件（小于等于阈值）",
+    "rule.size": "文件大小",
+    "op.lte": "≤ 小于等于",
+    "op.gte": "≥ 大于等于",
     "rule.empty": "空文件（0 B / 录制失败）",
     "rule.retention": "超过保留天数",
     "rule.static": "首尾帧静止（需 ffmpeg）",
     "ruleReason.empty": "空文件",
     "ruleReason.old": "过期",
-    "ruleReason.size": "小文件",
+    "ruleReason.size": "大小",
     "ruleReason.static": "静止",
+    "status.protected": "已保护",
+    "status.unmatched": "未命中",
+    "panel.allTitle": "全部视频",
+    "sort.path": "按路径",
+    "sort.sizeDesc": "大小：大到小",
+    "sort.sizeAsc": "大小：小到大",
+    "sort.dateDesc": "日期：新到旧",
+    "sort.dateAsc": "日期：旧到新",
+    "diag.sizeRange": "大小分布：最小 {min} MB · 中位数 {median} MB · 最大 {max} MB",
+    "diag.allProtected": "已扫描的 {total} 个视频全部命中路径保护词（{keywords}），因此未列入命中。",
+    "diag.allLarger": "已扫描 {total} 个视频，最小文件为 {min} MB，全部大于当前阈值 {threshold} MB。",
+    "diag.allSmaller": "已扫描 {total} 个视频，最大文件为 {max} MB，全部小于当前阈值 {threshold} MB。",
+    "diag.noneMatched": "已扫描 {total} 个视频，当前规则下暂无命中项。",
+    "diag.switchToGte": "改为筛选 ≥ {threshold} MB",
+    "diag.switchToLte": "改为筛选 ≤ {threshold} MB",
+    "diag.viewAll": "查看全部 {total} 个视频",
+    "diag.truncated": "列表仅展示前 {entries} 条分析结果和前 {matches} 条命中。统计覆盖所有已分析视频，搜索和排序仅作用于已展示的记录。请缩小目录范围或修改规则后重新分析。",
+    "diag.rescan": "扫描范围或保护设置已变更，请重新分析。当前仍显示上次扫描结果。",
+    "diag.needRescanStatic": "开启「首尾帧静止」需要重新点击「开始分析」以调用 ffmpeg 检测。",
     "unit.days": "天",
     "granularity.day": "按日（年 / 年月 / 年月日）",
     "granularity.month": "按月（年 / 年月）",
@@ -152,7 +214,29 @@ const translations = {
     "table.size": "大小",
     "table.rule": "原因",
     "table.date": "日期",
+    "table.actions": "操作",
     "table.suggestedFolder": "建议归档目录",
+    "action.preview": "预览",
+    "action.reveal": "访达",
+    "action.openPlayer": "系统播放器打开",
+    "action.clearSelection": "取消全选",
+    "action.exportList": "导出路径清单",
+    "action.batchDeletePlan": "核对清单",
+    "action.prev": "← 上一条",
+    "action.next": "下一条 →",
+    "action.selectThis": "勾选此视频",
+    "action.unselectThis": "取消勾选",
+    "action.copyPaths": "复制全部路径",
+    "action.revealFirst": "在访达中定位首项",
+    "action.close": "关闭",
+    "selection.summary": "已勾选 {count} 个视频 · 共 {size}",
+    "preview.unsupported": "浏览器无法直接解码该视频格式（如 HEVC / .dav），可点击下方用系统播放器打开。",
+    "deletePlan.title": "已选视频清单",
+    "deletePlan.note": "此清单仅用于人工核对，不能作为删除依据或执行授权。原片不会被修改。",
+    "log.copied": "已复制 {count} 条视频路径到剪贴板。",
+    "log.exported": "已导出 {count} 条选中路径清单。",
+    "log.fileRevealed": "已在访达中定位：{path}",
+    "log.fileOpened": "已用系统播放器打开：{path}",
     "table.empty": "当前规则下没有命中任何视频。",
     "table.analyzing": "正在扫描目录…",
     "table.noFilter": "当前筛选条件下没有匹配项。",
@@ -205,7 +289,7 @@ const translations = {
     "preset.storage": "Storage",
     "preset.archive": "Archive Only",
     "preset.custom": "Custom",
-    "summary.size": "≤ {value} MB",
+    "summary.size": "{op} {value} MB",
     "summary.empty": "Empty",
     "summary.retention": "> {days}d",
     "summary.static": "Static",
@@ -213,14 +297,35 @@ const translations = {
     "summary.granularityDay": "By day",
     "summary.granularityMonth": "By month",
     "summary.customTag": "Custom",
-    "rule.size": "Small files (at or below limit)",
+    "rule.size": "File size",
+    "op.lte": "≤ At or below",
+    "op.gte": "≥ At or above",
     "rule.empty": "Empty files (0 B / failed)",
     "rule.retention": "Older than retention days",
     "rule.static": "Static first/last frame (ffmpeg)",
     "ruleReason.empty": "Empty",
     "ruleReason.old": "Expired",
-    "ruleReason.size": "Small",
+    "ruleReason.size": "Size",
     "ruleReason.static": "Static",
+    "status.protected": "Protected",
+    "status.unmatched": "Not matched",
+    "panel.allTitle": "All videos",
+    "sort.path": "By path",
+    "sort.sizeDesc": "Size: largest",
+    "sort.sizeAsc": "Size: smallest",
+    "sort.dateDesc": "Date: newest",
+    "sort.dateAsc": "Date: oldest",
+    "diag.sizeRange": "Size range: min {min} MB · median {median} MB · max {max} MB",
+    "diag.allProtected": "All {total} scanned videos matched protected path keywords ({keywords}).",
+    "diag.allLarger": "Scanned {total} videos; smallest is {min} MB, all above {threshold} MB.",
+    "diag.allSmaller": "Scanned {total} videos; largest is {max} MB, all below {threshold} MB.",
+    "diag.noneMatched": "Scanned {total} videos; none matched the current rules.",
+    "diag.switchToGte": "Switch to ≥ {threshold} MB",
+    "diag.switchToLte": "Switch to ≤ {threshold} MB",
+    "diag.viewAll": "View all {total} videos",
+    "diag.truncated": "Showing the first {entries} records and {matches} matches. Totals cover all analyzed videos. Search and sorting cover displayed rows only. Narrow the folder or change rules and scan again.",
+    "diag.rescan": "Scope or protection settings changed. Scan again to update the displayed results.",
+    "diag.needRescanStatic": "Click Analyze again to run ffmpeg static-frame detection.",
     "unit.days": "days",
     "granularity.day": "By Day (YYYY / YYYYMM / YYYYMMDD)",
     "granularity.month": "By Month (YYYY / YYYYMM)",
@@ -257,7 +362,29 @@ const translations = {
     "table.size": "Size",
     "table.rule": "Reason",
     "table.date": "Date",
+    "table.actions": "Actions",
     "table.suggestedFolder": "Suggested Folder",
+    "action.preview": "Preview",
+    "action.reveal": "Finder",
+    "action.openPlayer": "Open in Player",
+    "action.clearSelection": "Clear Selection",
+    "action.exportList": "Export Paths",
+    "action.batchDeletePlan": "Review List",
+    "action.prev": "← Prev",
+    "action.next": "Next →",
+    "action.selectThis": "Select Video",
+    "action.unselectThis": "Unselect",
+    "action.copyPaths": "Copy Paths",
+    "action.revealFirst": "Reveal First in Finder",
+    "action.close": "Close",
+    "selection.summary": "Selected {count} videos · {size}",
+    "preview.unsupported": "Browser cannot decode this video format (e.g. HEVC / .dav). Open it in the system player instead.",
+    "deletePlan.title": "Selected Videos",
+    "deletePlan.note": "This list is for manual review only. It cannot authorize deletion. Original files remain unchanged.",
+    "log.copied": "Copied {count} paths to clipboard.",
+    "log.exported": "Exported {count} selected paths.",
+    "log.fileRevealed": "Revealed in Finder: {path}",
+    "log.fileOpened": "Opened in system player: {path}",
     "table.empty": "No videos matched the current rules.",
     "table.analyzing": "Scanning folder…",
     "table.noFilter": "No items match this filter.",
@@ -298,6 +425,7 @@ const serverErrorTranslations = {
   "分析任务不存在": "Analysis job does not exist",
   "分析控制命令无效": "Invalid analysis control command",
   "阈值必须大于 0": "Threshold must be greater than 0",
+  "大小比较方向无效": "Invalid size comparison operator",
   "保留天数必须大于 0": "Retention days must be greater than 0",
   "静态差异阈值不能小于 0": "Static difference threshold cannot be negative",
   "请求数据不是合法 JSON": "Request body is not valid JSON",
@@ -333,19 +461,19 @@ const commonExtensions = [
 
 const presets = {
   careful: {
-    size: true, threshold: 0.5, empty: true, retention: false,
+    size: true, sizeOperator: "lte", threshold: 0.5, empty: true, retention: false,
     retentionDays: 365, static: false, staticThreshold: 1.2, granularity: "day",
   },
   balanced: {
-    size: true, threshold: 1.0, empty: true, retention: false,
+    size: true, sizeOperator: "lte", threshold: 1.0, empty: true, retention: false,
     retentionDays: 180, static: false, staticThreshold: 2.0, granularity: "day",
   },
   storage: {
-    size: true, threshold: 3.0, empty: true, retention: true,
+    size: true, sizeOperator: "lte", threshold: 3.0, empty: true, retention: true,
     retentionDays: 180, static: true, staticThreshold: 2.0, granularity: "month",
   },
   archive: {
-    size: false, threshold: 1.0, empty: false, retention: false,
+    size: false, sizeOperator: "lte", threshold: 1.0, empty: false, retention: false,
     retentionDays: 365, static: false, staticThreshold: 2.0, granularity: "day",
   },
 };
@@ -399,16 +527,30 @@ function revealResults() {
 }
 
 function switchTab(tab) {
-  state.activeTab = tab === "log" ? "log" : "matches";
-  const isMatches = state.activeTab === "matches";
+  const validTab = tab === "log" || tab === "all" ? tab : "matches";
+  state.activeTab = validTab;
+  const isMatches = validTab === "matches";
+  const isAll = validTab === "all";
+  const isLog = validTab === "log";
   tabMatchesBtn.classList.toggle("is-active", isMatches);
   tabMatchesBtn.setAttribute("aria-selected", isMatches ? "true" : "false");
-  tabLogBtn.classList.toggle("is-active", !isMatches);
-  tabLogBtn.setAttribute("aria-selected", !isMatches ? "true" : "false");
-  matchesPanel.hidden = !isMatches;
-  logPanel.hidden = isMatches;
-  tableToolbar.hidden = !isMatches || !state.candidates.length;
-  logToolbar.hidden = isMatches;
+  tabAllBtn.classList.toggle("is-active", isAll);
+  tabAllBtn.setAttribute("aria-selected", isAll ? "true" : "false");
+  tabLogBtn.classList.toggle("is-active", isLog);
+  tabLogBtn.setAttribute("aria-selected", isLog ? "true" : "false");
+  matchesPanel.hidden = isLog;
+  logPanel.hidden = !isLog;
+  const activeItems = isAll ? state.allEntries : state.candidates;
+  tableToolbar.hidden = isLog || !activeItems.length;
+  reasonFilterChips.forEach((chip) => {
+    chip.hidden = isAll;
+  });
+  logToolbar.hidden = !isLog;
+  if (!isLog && state.hasAnalysis) {
+    renderDiagnosticBanner();
+    renderActiveTable();
+  }
+  updateSelectionUI();
 }
 
 function updateRuleSummary() {
@@ -417,7 +559,8 @@ function updateRuleSummary() {
     parts.push(t("summary.customTag"));
   }
   if (sizeFilterEnabled.checked) {
-    parts.push(t("summary.size", { value: thresholdInput.value || "1.0" }));
+    const opSymbol = sizeOperatorSelect.value === "gte" ? "≥" : "≤";
+    parts.push(t("summary.size", { op: opSymbol, value: thresholdInput.value || "1.0" }));
   }
   if (emptyFilterEnabled.checked) {
     parts.push(t("summary.empty"));
@@ -466,8 +609,9 @@ function applyLanguage(language) {
   } else {
     progressTime.textContent = formatElapsed(0);
   }
-  if (state.hasAnalysis || state.candidates.length) {
-    renderCandidates(state.candidates);
+  if (state.hasAnalysis || state.candidates.length || state.allEntries.length) {
+    renderDiagnosticBanner();
+    renderActiveTable();
   } else if (state.candidateEmptyKey) {
     setCandidateEmpty(state.candidateEmptyKey);
   }
@@ -560,6 +704,7 @@ function clearLogs() {
 
 function formatSize(sizeMb) {
   if (sizeMb === 0) return "0 B";
+  if (sizeMb < 1 / 1024) return `${Math.round(sizeMb * 1048576)} B`;
   if (sizeMb < 0.01) return `${Math.round(sizeMb * 1024)} KB`;
   return `${sizeMb.toFixed(2)} MB`;
 }
@@ -567,7 +712,7 @@ function formatSize(sizeMb) {
 function formatTotalSize(summary, matches = []) {
   const gb = Number(summary.match_size_gb || 0);
   if (gb > 0) return `${gb} GB`;
-  const totalMb = matches.reduce((sum, item) => sum + Number(item.size_mb || 0), 0);
+  const totalMb = matches.reduce((sum, item) => sum + item.size_bytes, 0) / 1048576;
   if (totalMb <= 0) return "0 B";
   return formatSize(totalMb);
 }
@@ -589,7 +734,14 @@ function formatReasons(item) {
     size: t("ruleReason.size"),
     static: t("ruleReason.static"),
   };
+  if (item.is_protected) {
+    const kws = (item.protect_reasons || []).slice(0, 2).join(", ");
+    return `<div class="reason-stack"><span class="tag reason-pill is-protected">${escapeHtml(t("status.protected"))}${kws ? `: ${escapeHtml(kws)}` : ""}</span></div>`;
+  }
   const reasons = item.match_reasons || [];
+  if (!reasons.length) {
+    return `<div class="reason-stack"><span class="tag reason-pill is-unmatched">${escapeHtml(t("status.unmatched"))}</span></div>`;
+  }
   const tags = reasons
     .map((reason) => `<span class="tag">${labels[reason] || escapeHtml(reason)}</span>`)
     .join("");
@@ -611,6 +763,7 @@ function analysisPayload(folder) {
   return {
     folder,
     threshold_mb: Number(thresholdInput.value),
+    size_operator: sizeOperatorSelect.value,
     use_size_filter: sizeFilterEnabled.checked,
     use_empty_filter: emptyFilterEnabled.checked,
     use_retention_filter: retentionFilterEnabled.checked,
@@ -643,6 +796,10 @@ function updateActionState() {
   const analyzing = Boolean(state.currentAnalyzeJob);
   const canPause = analyzing && !["stopping", "stopped", "done", "error"].includes(state.analyzeState);
   const canStop = analyzing && !["stopping", "stopped", "done", "error"].includes(state.analyzeState);
+  folderInput.disabled = busy;
+  [sizeFilterEnabled, emptyFilterEnabled, retentionFilterEnabled, staticFilterEnabled].forEach((box) => {
+    box.disabled = busy;
+  });
   browseBtn.disabled = busy;
   openFolderBtn.disabled = busy || !hasFolder;
   analyzeBtn.disabled = busy || !hasFolder;
@@ -650,6 +807,7 @@ function updateActionState() {
   pauseAnalyzeBtn.disabled = !canPause;
   stopAnalyzeBtn.disabled = !canStop;
   thresholdInput.disabled = busy || !sizeFilterEnabled.checked;
+  sizeOperatorSelect.disabled = busy || !sizeFilterEnabled.checked;
   retentionDaysInput.disabled = busy || !retentionFilterEnabled.checked;
   staticThresholdInput.disabled = busy || !staticFilterEnabled.checked;
   extensionInput.disabled = busy;
@@ -703,67 +861,411 @@ function renderProgress(status) {
 
 function setCandidateEmpty(key) {
   state.candidateEmptyKey = key;
+  state.visibleItems = [];
   if (key !== "table.noFilter") {
-    state.candidates = [];
+    if (state.activeTab === "matches") {
+      state.candidates = [];
+      tableCountBadge.hidden = true;
+    }
     tableToolbar.hidden = true;
-    tableCountBadge.hidden = true;
   }
-  candidateTable.innerHTML = `<tr class="empty-row"><td colspan="5">${escapeHtml(t(key))}</td></tr>`;
+  updateSelectionUI();
+  candidateTable.innerHTML = `<tr class="empty-row"><td colspan="6">${escapeHtml(t(key))}</td></tr>`;
 }
 
-function filteredCandidates(items) {
+function canSelect(item) {
+  return item && !state.requiresRescan && !item.is_protected && !/[\r\n]/.test(item.path);
+}
+
+function selectedEntriesList() {
+  const byPath = new Map();
+  state.allEntries.forEach((item) => byPath.set(item.path, item));
+  state.candidates.forEach((item) => byPath.set(item.path, item));
+  const list = [];
+  state.selectedPaths.forEach((p) => {
+    const item = byPath.get(p);
+    if (canSelect(item)) list.push(item);
+  });
+  return list;
+}
+
+function updateSelectionUI() {
+  const selected = selectedEntriesList();
+  const count = selected.length;
+  if (count === 0) {
+    selectionBar.hidden = true;
+  } else {
+    const totalMb = selected.reduce((sum, item) => sum + item.size_bytes, 0) / 1048576;
+    selectionInfo.textContent = t("selection.summary", { count, size: formatSize(totalMb) });
+    selectionBar.hidden = state.activeTab === "log";
+  }
+  const visible = state.visibleItems.filter(canSelect);
+  selectAllCheckbox.disabled = !visible.length;
+  if (!visible.length) {
+    selectAllCheckbox.checked = false;
+    selectAllCheckbox.indeterminate = false;
+  } else {
+    const selectedVisible = visible.filter((item) => state.selectedPaths.has(item.path)).length;
+    selectAllCheckbox.checked = selectedVisible === visible.length;
+    selectAllCheckbox.indeterminate = selectedVisible > 0 && selectedVisible < visible.length;
+  }
+  if (!previewModal.hidden && state.previewIndex >= 0 && state.visibleItems[state.previewIndex]) {
+    const current = state.visibleItems[state.previewIndex];
+    const isSel = state.selectedPaths.has(current.path);
+    previewToggleSelectBtn.disabled = !canSelect(current);
+    previewToggleSelectBtn.textContent = isSel ? t("action.unselectThis") : t("action.selectThis");
+    previewToggleSelectBtn.classList.toggle("primary", isSel);
+  }
+}
+
+async function revealFileInFinder(item) {
+  try {
+    await api("/api/reveal-file", { media_id: item.media_id });
+    addLog(t("log.fileRevealed", { path: item.path }));
+  } catch (error) {
+    addLog(error.message, true, null, true);
+  }
+}
+
+async function openFileInPlayer(item) {
+  try {
+    await api("/api/open-file", { media_id: item.media_id });
+    addLog(t("log.fileOpened", { path: item.path }));
+  } catch (error) {
+    addLog(error.message, true, null, true);
+  }
+}
+
+function openPreviewAt(index) {
+  const items = state.visibleItems || [];
+  if (index < 0 || index >= items.length) return;
+  state.previewIndex = index;
+  const item = items[index];
+  const { name } = splitPath(item.path);
+  previewTitle.textContent = name;
+  previewMeta.textContent = `${formatSize(item.size_bytes / 1048576)} · ${item.inferred_date || ""} · ${item.device_hint || ""}`;
+  previewPath.textContent = item.path;
+  previewCounter.textContent = `${index + 1} / ${items.length}`;
+  previewPrevBtn.disabled = index <= 0;
+  previewNextBtn.disabled = index >= items.length - 1;
+  previewFallback.hidden = true;
+  previewVideo.hidden = false;
+  previewVideo.src = `/api/media?media_id=${encodeURIComponent(item.media_id)}`;
+  previewVideo.load();
+  previewModal.hidden = false;
+  updateSelectionUI();
+}
+
+function closePreviewModal() {
+  previewVideo.pause();
+  previewVideo.removeAttribute("src");
+  previewVideo.load();
+  previewModal.hidden = true;
+  state.previewIndex = -1;
+}
+
+function exportSelectedPaths() {
+  const selected = selectedEntriesList();
+  if (!selected.length) return;
+  const content = selected.map((item) => item.path).join("\n") + "\n";
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `selected-videos-${new Date().toISOString().slice(0, 10)}.txt`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+  addLog(t("log.exported", { count: selected.length }));
+}
+
+function openDeletePlanModal() {
+  const selected = selectedEntriesList();
+  if (!selected.length) return;
+  const totalMb = selected.reduce((sum, item) => sum + item.size_bytes, 0) / 1048576;
+  deletePlanSummary.textContent = t("selection.summary", { count: selected.length, size: formatSize(totalMb) });
+  deletePlanPaths.value = selected.map((item) => item.path).join("\n");
+  deletePlanModal.hidden = false;
+}
+
+function closeDeletePlanModal() {
+  deletePlanModal.hidden = true;
+}
+
+function sortEntries(items) {
+  const copy = items.slice();
+  switch (state.sortBy) {
+    case "size_desc":
+      copy.sort((a, b) => (b.size_bytes || 0) - (a.size_bytes || 0));
+      break;
+    case "size_asc":
+      copy.sort((a, b) => (a.size_bytes || 0) - (b.size_bytes || 0));
+      break;
+    case "date_desc":
+      copy.sort((a, b) => String(b.modified_at || "").localeCompare(String(a.modified_at || "")));
+      break;
+    case "date_asc":
+      copy.sort((a, b) => String(a.modified_at || "").localeCompare(String(b.modified_at || "")));
+      break;
+    default:
+      copy.sort((a, b) => String(a.path || "").localeCompare(String(b.path || "")));
+      break;
+  }
+  return copy;
+}
+
+function filteredCandidates(items, applyReasonFilter = true) {
   const query = state.searchQuery.trim().toLowerCase();
   const reason = state.reasonFilter;
-  return items.filter((item) => {
-    if (reason !== "all" && !(item.match_reasons || []).includes(reason)) {
+  const filtered = items.filter((item) => {
+    if (applyReasonFilter && reason !== "all" && !(item.match_reasons || []).includes(reason)) {
       return false;
     }
     if (!query) return true;
     const haystack = `${item.path || ""} ${item.inferred_date || ""} ${item.suggested_folder || ""} ${item.device_hint || ""}`.toLowerCase();
     return haystack.includes(query);
   });
+  return sortEntries(filtered);
 }
 
-function renderCandidates(items) {
-  revealResults();
-  state.candidates = items;
+function renderDiagnosticBanner() {
+  const diag = state.diagnostics;
+  const analyzed = state.lastResult?.summary.analyzed_count || 0;
+  if (!state.hasAnalysis || !diag || analyzed === 0) {
+    diagnosticBanner.hidden = true;
+    diagnosticBanner.innerHTML = "";
+    return;
+  }
+  const matchCount = state.candidates.length;
+  if (state.entriesTruncated || state.requiresRescan) {
+    diagnosticBanner.classList.add("is-warn");
+    diagnosticBanner.textContent = t(state.entriesTruncated ? "diag.truncated" : "diag.rescan", {
+      entries: state.allEntries.length, matches: matchCount,
+    });
+    diagnosticBanner.hidden = false;
+    return;
+  }
+  const protectedCount = state.allEntries.filter((e) => e.is_protected).length;
+  const threshold = Number(thresholdInput.value) || 1.0;
+  const op = sizeOperatorSelect.value;
+  let notice = "";
+  const actions = [];
+
+  if (matchCount === 0) {
+    if (protectedCount === analyzed) {
+      const topKws = Object.keys(diag.protected_keyword_hits || {}).slice(0, 4).join("、");
+      notice = t("diag.allProtected", { total: analyzed, keywords: topKws || "—" });
+    } else if (sizeFilterEnabled.checked && op === "lte" && diag.size_min_mb > threshold) {
+      notice = t("diag.allLarger", { total: analyzed, min: diag.size_min_mb, threshold });
+      actions.push(`<button type="button" class="sm-btn" data-diag-action="switch-gte">${escapeHtml(t("diag.switchToGte", { threshold }))}</button>`);
+    } else if (sizeFilterEnabled.checked && op === "gte" && diag.size_max_mb < threshold) {
+      notice = t("diag.allSmaller", { total: analyzed, max: diag.size_max_mb, threshold });
+      actions.push(`<button type="button" class="sm-btn" data-diag-action="switch-lte">${escapeHtml(t("diag.switchToLte", { threshold }))}</button>`);
+    } else {
+      notice = t("diag.noneMatched", { total: analyzed });
+    }
+    if (state.activeTab !== "all") {
+      actions.push(`<button type="button" class="sm-btn" data-diag-action="view-all">${escapeHtml(t("diag.viewAll", { total: analyzed }))}</button>`);
+    }
+  }
+
+  const staticHint =
+    staticFilterEnabled.checked && state.allEntries.some((e) => !e.is_protected && !e.static_checked)
+      ? `<div class="diag-row">${escapeHtml(t("diag.needRescanStatic"))}</div>`
+      : "";
+
+  const bucketsHtml = (diag.size_buckets || [])
+    .map((b) => `<span class="diag-pill">${escapeHtml(b.label)} <strong>${b.count}</strong></span>`)
+    .join("");
+
+  diagnosticBanner.classList.toggle("is-warn", matchCount === 0);
+  diagnosticBanner.innerHTML = `
+    ${notice ? `<div class="diag-row"><strong>${escapeHtml(notice)}</strong></div>` : ""}
+    ${staticHint}
+    <div class="diag-row">
+      <span>${escapeHtml(t("diag.sizeRange", { min: diag.size_min_mb, median: diag.size_median_mb, max: diag.size_max_mb }))}</span>
+      <div class="diag-buckets">${bucketsHtml}</div>
+    </div>
+    ${actions.length ? `<div class="diag-actions">${actions.join("")}</div>` : ""}
+  `;
+  diagnosticBanner.hidden = false;
+}
+
+function renderActiveTable() {
+  const isAll = state.activeTab === "all";
+  const items = isAll ? state.allEntries : state.candidates;
+  tableCountBadge.hidden = !state.hasAnalysis && !state.candidates.length;
+  tableCountBadge.textContent = String(state.candidates.length);
+  allCountBadge.hidden = !state.allEntries.length;
+  allCountBadge.textContent = String(state.allEntries.length);
+  if (state.activeTab === "log") {
+    return;
+  }
   if (!items.length) {
     setCandidateEmpty(state.hasAnalysis ? "table.empty" : state.candidateEmptyKey || "table.empty");
     return;
   }
-
-  const visible = filteredCandidates(items);
-  tableCountBadge.hidden = false;
-  tableCountBadge.textContent = visible.length === items.length ? String(items.length) : `${visible.length}/${items.length}`;
-  tableToolbar.hidden = state.activeTab !== "matches";
+  const visible = filteredCandidates(items, !isAll);
+  if (!isAll) {
+    tableCountBadge.textContent = visible.length === items.length ? String(items.length) : `${visible.length}/${items.length}`;
+  } else {
+    allCountBadge.textContent = visible.length === items.length ? String(items.length) : `${visible.length}/${items.length}`;
+  }
+  tableToolbar.hidden = false;
+  reasonFilterChips.forEach((chip) => {
+    chip.hidden = isAll;
+  });
 
   if (!visible.length) {
     setCandidateEmpty("table.noFilter");
     return;
   }
 
+  state.visibleItems = visible;
   candidateTable.innerHTML = visible
-    .map((item) => {
+    .map((item, idx) => {
       const { name, dir } = splitPath(item.path);
       const ext = item.extension || "";
       const device = item.device_hint || t("device.generic");
       const meta = [ext, device, item.modified_at].filter(Boolean).join(" · ");
+      const checked = state.selectedPaths.has(item.path) ? "checked" : "";
       return `
-        <tr>
+        <tr data-index="${idx}">
+          <td class="check-cell">
+            <input type="checkbox" class="row-checkbox" data-index="${idx}" ${canSelect(item) ? checked : "disabled"} aria-label="${escapeHtml(name)}" />
+          </td>
           <td>
             <div class="file-main">
-              <div class="file-name">${escapeHtml(name)}</div>
+              <button type="button" class="file-name-btn" data-row-action="preview" data-index="${idx}">${escapeHtml(name)}</button>
               <div class="file-sub">${escapeHtml(meta)}${dir ? ` · ${escapeHtml(dir)}` : ""}</div>
             </div>
           </td>
-          <td class="size-cell">${formatSize(item.size_mb)}</td>
+          <td class="size-cell">${formatSize(item.size_bytes / 1048576)}</td>
           <td>${formatReasons(item)}</td>
           <td class="subtle">${escapeHtml(item.inferred_date)}</td>
-          <td><span class="mono">${escapeHtml(item.suggested_folder)}</span></td>
+          <td>
+            <div class="row-actions">
+              <button type="button" class="sm-btn" data-row-action="preview" data-index="${idx}">${escapeHtml(t("action.preview"))}</button>
+              <button type="button" class="sm-btn" data-row-action="reveal" data-index="${idx}">${escapeHtml(t("action.reveal"))}</button>
+            </div>
+          </td>
         </tr>
       `;
     })
     .join("");
+  updateSelectionUI();
+}
+
+function renderCandidates(items) {
+  revealResults();
+  state.candidates = items;
+  renderActiveTable();
+}
+
+function applyAnalysisResult(result) {
+  state.hasAnalysis = true;
+  state.lastResult = result;
+  state.requiresRescan = false;
+  state.allEntries = Array.isArray(result.entries) ? result.entries : result.matches || [];
+  state.entriesTruncated = Boolean(result.entries_truncated);
+  state.diagnostics = result.diagnostics || null;
+  state.candidates = result.matches || [];
+  state.allEntries.forEach((entry) => { entry.originalProtection = entry.protect_reasons; });
+  updateMetrics(result.summary, state.candidates);
+  revealResults();
+  renderDiagnosticBanner();
+  renderActiveTable();
+}
+
+function recomputeClientFilter() {
+  if (!state.hasAnalysis || !state.allEntries.length || state.busy) {
+    return;
+  }
+  const original = state.lastResult.options;
+  const extensions = extensionInput.value.trim().toLowerCase().split(/[\s,;，；]+/)
+    .filter(Boolean).map((ext) => ext.startsWith(".") ? ext : "." + ext);
+  state.requiresRescan = state.entriesTruncated
+    || (staticFilterEnabled.checked && !original.use_static_filter)
+    || [...new Set(extensions)].sort().join() !== original.extensions.join()
+    || organizeGranularity.value !== original.organize_granularity
+    || protectedKeywordsInput.value !== state.scannedKeywords;
+  if (state.requiresRescan) {
+    state.selectedPaths.clear();
+    renderDiagnosticBanner();
+    renderActiveTable();
+    return;
+  }
+  const thresholdMb = Number(thresholdInput.value);
+  const thresholdBytes = Number.isFinite(thresholdMb) && thresholdMb > 0 ? Math.floor(thresholdMb * 1024 * 1024) : 0;
+  const op = sizeOperatorSelect.value === "gte" ? "gte" : "lte";
+  const useSize = sizeFilterEnabled.checked;
+  const useEmpty = emptyFilterEnabled.checked;
+  const useRetention = retentionFilterEnabled.checked;
+  const retentionDays = Number(retentionDaysInput.value) || 180;
+  const useStatic = staticFilterEnabled.checked;
+  const staticThreshold = Number(staticThresholdInput.value);
+  const nextMatches = [];
+  let protectedCount = 0;
+  let organizeCount = 0;
+  let matchBytes = 0;
+  const keywordHits = Object.create(null);
+
+  state.allEntries.forEach((entry) => {
+    const protectReasons = entry.originalProtection;
+    const isProtected = protectReasons.length > 0;
+    const matchReasons = [];
+    if (useEmpty && entry.size_bytes === 0) {
+      matchReasons.push("empty");
+    }
+    if (useSize && entry.size_bytes > 0 && thresholdBytes > 0) {
+      if (op === "gte" ? entry.size_bytes >= thresholdBytes : entry.size_bytes <= thresholdBytes) {
+        matchReasons.push("size");
+      }
+    }
+    if (useRetention && entry.age_seconds > retentionDays * 86400) {
+      matchReasons.push("old");
+    }
+    if (useStatic && !isProtected && entry.static_score != null && Number.isFinite(staticThreshold) && entry.static_score <= staticThreshold) {
+      matchReasons.push("static");
+    }
+    entry.protect_reasons = protectReasons;
+    entry.is_protected = isProtected;
+    entry.match_reasons = isProtected ? [] : matchReasons;
+    entry.is_match = entry.match_reasons.length > 0;
+    if (isProtected) {
+      protectedCount += 1;
+      protectReasons.forEach((kw) => {
+        keywordHits[kw] = (keywordHits[kw] || 0) + 1;
+      });
+    } else {
+      if (entry.needs_organize) organizeCount += 1;
+      if (entry.is_match) {
+        nextMatches.push(entry);
+        matchBytes += Number(entry.size_bytes || 0);
+      }
+    }
+  });
+
+  state.candidates = nextMatches;
+  if (state.diagnostics) {
+    state.diagnostics = {
+      ...state.diagnostics,
+      protected_keyword_hits: keywordHits,
+      unmatched_count: state.allEntries.length - protectedCount - nextMatches.length,
+    };
+  }
+  const baseSummary = (state.lastResult && state.lastResult.summary) || {};
+  const nextSummary = {
+    ...baseSummary,
+    match_count: nextMatches.length,
+    protected_count: protectedCount,
+    organize_count: organizeCount,
+    match_size_gb: Number((matchBytes / (1024 * 1024 * 1024)).toFixed(2)),
+  };
+  updateMetrics(nextSummary, nextMatches);
+  renderDiagnosticBanner();
+  renderActiveTable();
 }
 
 function applyPreset(name) {
@@ -772,6 +1274,7 @@ function applyPreset(name) {
   state.applyingPreset = true;
   policyPreset.value = name;
   sizeFilterEnabled.checked = preset.size;
+  sizeOperatorSelect.value = preset.sizeOperator || "lte";
   thresholdInput.value = preset.threshold.toFixed(1);
   emptyFilterEnabled.checked = preset.empty;
   retentionFilterEnabled.checked = preset.retention;
@@ -782,6 +1285,7 @@ function applyPreset(name) {
   state.applyingPreset = false;
   syncPresetCards();
   updateActionState();
+  recomputeClientFilter();
 }
 
 function markCustom() {
@@ -790,6 +1294,7 @@ function markCustom() {
     syncPresetCards();
   }
   updateActionState();
+  recomputeClientFilter();
 }
 
 function escapeHtml(value) {
@@ -815,6 +1320,24 @@ async function checkHealth() {
   }
 }
 
+function resetResults() {
+  state.hasAnalysis = false;
+  state.candidates = [];
+  state.allEntries = [];
+  state.selectedPaths.clear();
+  state.visibleItems = [];
+  state.diagnostics = null;
+  diagnosticBanner.hidden = true;
+  selectionBar.hidden = true;
+  allCountBadge.hidden = true;
+  state.lastProgress = null;
+  state.lastResult = null;
+  progressBand.hidden = true;
+  statsBand.hidden = true;
+  tableCountBadge.hidden = true;
+  setCandidateEmpty("table.empty");
+}
+
 async function analyze() {
   const folder = folderValue();
   if (!folder) {
@@ -836,18 +1359,19 @@ async function analyze() {
 
   setBusy(true);
   try {
-    state.hasAnalysis = false;
-    state.candidates = [];
+    resetResults();
     revealResults();
     switchTab("matches");
     setCandidateEmpty("table.analyzing");
     addLog(t("log.analyzeStarted"));
     const status = await api("/api/analyze/start", analysisPayload(folder));
     state.folder = folder;
+    state.scannedKeywords = protectedKeywordsInput.value;
     state.currentAnalyzeJob = status.job_id;
     renderProgress(status);
     pollAnalyze(status.job_id);
   } catch (error) {
+    setCandidateEmpty("log.analyzeFailed");
     addLog(error.message, true, null, true);
     state.currentAnalyzeJob = null;
     setBusy(false);
@@ -866,24 +1390,21 @@ async function pollAnalyze(jobId) {
     state.analyzePollFailures = 0;
     renderProgress(status);
     if (status.state === "done") {
-      state.hasAnalysis = true;
-      updateMetrics(status.result.summary, status.result.matches);
-      renderCandidates(status.result.matches);
+      applyAnalysisResult(status.result);
       addLog(t("log.analyzeDone", status.result.summary));
       state.currentAnalyzeJob = null;
       setBusy(false);
       return;
     }
     if (status.state === "error") {
-      addLog(status.error ? localizeServerError(status.error) : t("log.analyzeFailed"), true);
+      setCandidateEmpty("log.analyzeFailed");
+      addLog(status.error ? localizeServerError(status.error) : t("log.analyzeFailed"), true, null, true);
       state.currentAnalyzeJob = null;
       setBusy(false);
       return;
     }
     if (status.state === "stopped") {
-      state.hasAnalysis = true;
-      updateMetrics(status.result.summary, status.result.matches);
-      renderCandidates(status.result.matches);
+      applyAnalysisResult(status.result);
       addLog(
         t("log.analyzeStopped", {
           processed: status.processed,
@@ -918,6 +1439,7 @@ async function controlAnalyze(action) {
   if (!jobId) return;
   try {
     const status = await api("/api/analyze/control", { job_id: jobId, action });
+    if (jobId !== state.currentAnalyzeJob) return;
     renderProgress(status);
     if (action === "pause") {
       addLog(t("log.pauseRequested"));
@@ -953,6 +1475,7 @@ async function pickFolder() {
   try {
     const result = await api("/api/pick-folder", {});
     folderInput.value = result.folder;
+    resetResults();
     state.folder = result.folder;
     addLog(t("log.folderPicked", { folder: result.folder }));
   } catch (error) {
@@ -987,10 +1510,144 @@ toggleSettingsBtn.addEventListener("click", () => {
   toggleSettingsBtn.classList.toggle("is-open", opening);
 });
 tabMatchesBtn.addEventListener("click", () => switchTab("matches"));
+tabAllBtn.addEventListener("click", () => switchTab("all"));
 tabLogBtn.addEventListener("click", () => switchTab("log"));
+selectAllCheckbox.addEventListener("change", () => {
+  const checked = selectAllCheckbox.checked;
+  state.visibleItems.filter(canSelect).forEach((item) => {
+    if (checked) {
+      state.selectedPaths.add(item.path);
+    } else {
+      state.selectedPaths.delete(item.path);
+    }
+  });
+  candidateTable.querySelectorAll(".row-checkbox").forEach((box) => {
+    box.checked = checked && !box.disabled;
+  });
+  updateSelectionUI();
+});
+candidateTable.addEventListener("change", (event) => {
+  const box = event.target.closest(".row-checkbox");
+  if (!box) return;
+  const item = state.visibleItems[Number(box.dataset.index)];
+  if (!canSelect(item)) return;
+  const path = item.path;
+  if (box.checked) {
+    state.selectedPaths.add(path);
+  } else {
+    state.selectedPaths.delete(path);
+  }
+  updateSelectionUI();
+});
+candidateTable.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-row-action]");
+  if (!btn) return;
+  const idx = Number(btn.dataset.index);
+  const item = state.visibleItems[idx];
+  if (!item) return;
+  if (btn.dataset.rowAction === "preview") {
+    openPreviewAt(idx);
+  } else if (btn.dataset.rowAction === "reveal") {
+    revealFileInFinder(item);
+  }
+});
+clearSelectionBtn.addEventListener("click", () => {
+  state.selectedPaths.clear();
+  candidateTable.querySelectorAll(".row-checkbox").forEach((box) => {
+    box.checked = false;
+  });
+  updateSelectionUI();
+});
+exportSelectionBtn.addEventListener("click", exportSelectedPaths);
+batchDeletePlanBtn.addEventListener("click", openDeletePlanModal);
+closePreviewBtn.addEventListener("click", closePreviewModal);
+previewModal.addEventListener("click", (event) => {
+  if (event.target === previewModal) closePreviewModal();
+});
+previewPrevBtn.addEventListener("click", () => openPreviewAt(state.previewIndex - 1));
+previewNextBtn.addEventListener("click", () => openPreviewAt(state.previewIndex + 1));
+previewToggleSelectBtn.addEventListener("click", () => {
+  const item = state.visibleItems[state.previewIndex];
+  if (!canSelect(item)) return;
+  if (state.selectedPaths.has(item.path)) {
+    state.selectedPaths.delete(item.path);
+  } else {
+    state.selectedPaths.add(item.path);
+  }
+  renderActiveTable();
+  updateSelectionUI();
+});
+previewRevealBtn.addEventListener("click", () => {
+  const item = state.visibleItems[state.previewIndex];
+  if (item) revealFileInFinder(item);
+});
+previewOpenExternalBtn.addEventListener("click", () => {
+  const item = state.visibleItems[state.previewIndex];
+  if (item) openFileInPlayer(item);
+});
+previewFallbackOpenBtn.addEventListener("click", () => {
+  const item = state.visibleItems[state.previewIndex];
+  if (item) openFileInPlayer(item);
+});
+previewVideo.addEventListener("error", () => {
+  if (!previewModal.hidden && previewVideo.getAttribute("src")) {
+    previewVideo.hidden = true;
+    previewFallback.hidden = false;
+  }
+});
+closeDeletePlanBtn.addEventListener("click", closeDeletePlanModal);
+closeDeletePlanOkBtn.addEventListener("click", closeDeletePlanModal);
+deletePlanModal.addEventListener("click", (event) => {
+  if (event.target === deletePlanModal) closeDeletePlanModal();
+});
+copyDeletePlanBtn.addEventListener("click", async () => {
+  const selected = selectedEntriesList();
+  if (!selected.length) return;
+  try {
+    await navigator.clipboard.writeText(deletePlanPaths.value);
+    addLog(t("log.copied", { count: selected.length }));
+  } catch {
+    deletePlanPaths.select();
+    document.execCommand("copy");
+    addLog(t("log.copied", { count: selected.length }));
+  }
+});
+downloadDeletePlanBtn.addEventListener("click", exportSelectedPaths);
+revealFirstSelectedBtn.addEventListener("click", () => {
+  const selected = selectedEntriesList();
+  if (selected.length) revealFileInFinder(selected[0]);
+});
+document.addEventListener("keydown", (event) => {
+  if (!previewModal.hidden) {
+    if (event.key === "Escape") closePreviewModal();
+    else if (event.key === "ArrowLeft") openPreviewAt(state.previewIndex - 1);
+    else if (event.key === "ArrowRight") openPreviewAt(state.previewIndex + 1);
+  } else if (!deletePlanModal.hidden && event.key === "Escape") {
+    closeDeletePlanModal();
+  }
+});
+diagnosticBanner.addEventListener("click", (event) => {
+  const btn = event.target.closest("[data-diag-action]");
+  if (!btn) return;
+  const action = btn.dataset.diagAction;
+  if (action === "switch-gte") {
+    sizeOperatorSelect.value = "gte";
+    sizeFilterEnabled.checked = true;
+    markCustom();
+  } else if (action === "switch-lte") {
+    sizeOperatorSelect.value = "lte";
+    sizeFilterEnabled.checked = true;
+    markCustom();
+  } else if (action === "view-all") {
+    switchTab("all");
+  }
+});
 browseBtn.addEventListener("click", pickFolder);
 openFolderBtn.addEventListener("click", openFolder);
-folderInput.addEventListener("input", updateActionState);
+folderInput.addEventListener("input", () => {
+  if (state.folder !== folderValue()) resetResults();
+  updateActionState();
+});
 languageSelect.addEventListener("change", (event) => changeLanguage(event.target.value));
 policyPreset.addEventListener("change", () => applyPreset(policyPreset.value));
 presetButtons.forEach((btn) => {
@@ -1008,7 +1665,12 @@ clearLogBtn.addEventListener("click", clearLogs);
 
 resultSearchInput.addEventListener("input", (event) => {
   state.searchQuery = event.target.value;
-  if (state.candidates.length) renderCandidates(state.candidates);
+  if (state.hasAnalysis) renderActiveTable();
+});
+
+sortSelect.addEventListener("change", (event) => {
+  state.sortBy = event.target.value;
+  if (state.hasAnalysis) renderActiveTable();
 });
 
 reasonFilterChips.forEach((chip) => {
@@ -1017,11 +1679,12 @@ reasonFilterChips.forEach((chip) => {
     reasonFilterChips.forEach((btn) => {
       btn.classList.toggle("is-active", btn === chip);
     });
-    if (state.candidates.length) renderCandidates(state.candidates);
+    if (state.hasAnalysis) renderActiveTable();
   });
 });
 
 sizeFilterEnabled.addEventListener("change", markCustom);
+sizeOperatorSelect.addEventListener("change", markCustom);
 staticFilterEnabled.addEventListener("change", markCustom);
 emptyFilterEnabled.addEventListener("change", markCustom);
 retentionFilterEnabled.addEventListener("change", markCustom);

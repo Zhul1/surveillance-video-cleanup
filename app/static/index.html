@@ -138,11 +138,17 @@
               <div class="rule-row">
                 <label class="check-label">
                   <input id="sizeFilterEnabled" type="checkbox" checked />
-                  <span data-i18n="rule.size">小文件（小于等于阈值）</span>
+                  <span data-i18n="rule.size">文件大小</span>
                 </label>
-                <div class="unit-input">
-                  <input id="thresholdInput" type="number" min="0.1" step="0.1" value="1.0" aria-label="大小阈值（MB）" />
-                  <span>MB</span>
+                <div class="size-controls">
+                  <select id="sizeOperatorSelect" class="op-select" aria-label="大小比较方向">
+                    <option value="lte" data-i18n="op.lte">≤ 小于等于</option>
+                    <option value="gte" data-i18n="op.gte">≥ 大于等于</option>
+                  </select>
+                  <div class="unit-input">
+                    <input id="thresholdInput" type="number" min="0.1" step="0.1" value="1.0" aria-label="大小阈值（MB）" />
+                    <span>MB</span>
+                  </div>
                 </div>
               </div>
 
@@ -265,6 +271,10 @@
                 <span data-i18n="panel.candidatesTitle">命中视频</span>
                 <span class="tab-count" id="tableCountBadge" hidden>0</span>
               </button>
+              <button type="button" class="tab-btn" id="tabAllBtn" role="tab" aria-selected="false" data-tab="all">
+                <span data-i18n="panel.allTitle">全部视频</span>
+                <span class="tab-count" id="allCountBadge" hidden>0</span>
+              </button>
               <button type="button" class="tab-btn" id="tabLogBtn" role="tab" aria-selected="false" data-tab="log">
                 <span data-i18n="panel.logTitle">操作记录</span>
                 <span class="tab-count" id="logCountBadge" hidden>0</span>
@@ -279,10 +289,17 @@
                 data-i18n-placeholder="filter.searchPlaceholder"
                 placeholder="搜索文件名或日期..."
               />
+              <select id="sortSelect" class="sort-select" aria-label="排序方式">
+                <option value="path" data-i18n="sort.path">按路径</option>
+                <option value="size_desc" data-i18n="sort.sizeDesc">大小：大到小</option>
+                <option value="size_asc" data-i18n="sort.sizeAsc">大小：小到大</option>
+                <option value="date_desc" data-i18n="sort.dateDesc">日期：新到旧</option>
+                <option value="date_asc" data-i18n="sort.dateAsc">日期：旧到新</option>
+              </select>
               <div class="chip-group" id="reasonFilterChips" role="group" aria-label="按原因筛选">
                 <button type="button" class="chip is-active" data-reason="all" data-i18n="filter.all">全部</button>
                 <button type="button" class="chip" data-reason="empty" data-i18n="ruleReason.empty">空文件</button>
-                <button type="button" class="chip" data-reason="size" data-i18n="ruleReason.size">小文件</button>
+                <button type="button" class="chip" data-reason="size" data-i18n="ruleReason.size">大小</button>
                 <button type="button" class="chip" data-reason="old" data-i18n="ruleReason.old">过期</button>
                 <button type="button" class="chip" data-reason="static" data-i18n="ruleReason.static">静止</button>
               </div>
@@ -293,28 +310,43 @@
             </div>
           </div>
 
+          <div class="diagnostic-banner" id="diagnosticBanner" hidden></div>
+
+          <div class="selection-bar" id="selectionBar" hidden>
+            <div class="selection-info" id="selectionInfo"></div>
+            <div class="selection-actions">
+              <button type="button" class="sm-btn" id="clearSelectionBtn" data-i18n="action.clearSelection">取消全选</button>
+              <button type="button" class="sm-btn" id="exportSelectionBtn" data-i18n="action.exportList">导出路径清单</button>
+              <button type="button" class="sm-btn" id="batchDeletePlanBtn" data-i18n="action.batchDeletePlan">核对清单</button>
+            </div>
+          </div>
+
           <div class="tab-panel" id="matchesPanel" role="tabpanel" aria-labelledby="tabMatchesBtn">
             <div class="table-wrap">
               <table>
                 <colgroup>
+                  <col class="col-check" />
                   <col class="col-file" />
                   <col class="col-size" />
                   <col class="col-rule" />
                   <col class="col-date" />
-                  <col class="col-folder" />
+                  <col class="col-actions" />
                 </colgroup>
                 <thead>
                   <tr>
+                    <th class="check-cell">
+                      <input type="checkbox" id="selectAllCheckbox" aria-label="全选当前列表" />
+                    </th>
                     <th data-i18n="table.file">文件</th>
                     <th data-i18n="table.size">大小</th>
                     <th data-i18n="table.rule">原因</th>
                     <th data-i18n="table.date">日期</th>
-                    <th data-i18n="table.suggestedFolder">建议归档目录</th>
+                    <th data-i18n="table.actions">操作</th>
                   </tr>
                 </thead>
                 <tbody id="candidateTable">
                   <tr class="empty-row">
-                    <td colspan="5"></td>
+                    <td colspan="6"></td>
                   </tr>
                 </tbody>
               </table>
@@ -332,6 +364,67 @@
         </section>
       </main>
     </div>
+
+    <div class="modal-backdrop" id="previewModal" hidden role="dialog" aria-modal="true" aria-labelledby="previewTitle">
+      <div class="modal-card modal-video">
+        <div class="modal-head">
+          <div class="modal-title-wrap">
+            <strong id="previewTitle">视频预览</strong>
+            <span class="modal-sub" id="previewMeta"></span>
+          </div>
+          <button type="button" class="ghost-btn sm-btn" id="closePreviewBtn" aria-label="关闭">✕</button>
+        </div>
+        <div class="video-stage">
+          <video id="previewVideo" controls playsinline preload="metadata"></video>
+          <div class="video-fallback" id="previewFallback" hidden>
+            <p data-i18n="preview.unsupported">浏览器无法直接解码该视频格式（如 HEVC / .dav），可点击下方用系统播放器打开。</p>
+            <button type="button" class="primary sm-btn" id="previewFallbackOpenBtn" data-i18n="action.openPlayer">用系统播放器打开</button>
+          </div>
+        </div>
+        <div class="modal-path mono" id="previewPath"></div>
+        <div class="modal-foot">
+          <div class="modal-nav">
+            <button type="button" class="sm-btn" id="previewPrevBtn" data-i18n="action.prev">← 上一条</button>
+            <button type="button" class="sm-btn" id="previewNextBtn" data-i18n="action.next">下一条 →</button>
+            <span class="muted-val" id="previewCounter"></span>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="sm-btn" id="previewToggleSelectBtn" data-i18n="action.selectThis">勾选此视频</button>
+            <button type="button" class="sm-btn" id="previewRevealBtn" data-i18n="action.reveal">访达定位</button>
+            <button type="button" class="sm-btn" id="previewOpenExternalBtn" data-i18n="action.openPlayer">系统播放器打开</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="deletePlanModal" hidden role="dialog" aria-modal="true" aria-labelledby="deletePlanTitle">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div class="modal-title-wrap">
+            <strong id="deletePlanTitle" data-i18n="deletePlan.title">已选视频清单</strong>
+            <span class="modal-sub" id="deletePlanSummary"></span>
+          </div>
+          <button type="button" class="ghost-btn sm-btn" id="closeDeletePlanBtn" aria-label="关闭">✕</button>
+        </div>
+        <div class="delete-plan-body">
+          <p class="plan-note" data-i18n="deletePlan.note">
+            此清单仅用于人工核对，不能作为删除依据或执行授权。原片不会被修改。
+          </p>
+          <textarea id="deletePlanPaths" class="mono plan-textarea" rows="8" readonly></textarea>
+        </div>
+        <div class="modal-foot">
+          <div class="modal-nav">
+            <button type="button" class="sm-btn" id="copyDeletePlanBtn" data-i18n="action.copyPaths">复制全部路径</button>
+            <button type="button" class="sm-btn" id="downloadDeletePlanBtn" data-i18n="action.exportList">导出路径清单</button>
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="sm-btn" id="revealFirstSelectedBtn" data-i18n="action.revealFirst">在访达中定位首项</button>
+            <button type="button" class="primary sm-btn" id="closeDeletePlanOkBtn" data-i18n="action.close">关闭</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <script src="/app.js"></script>
   </body>
 </html>

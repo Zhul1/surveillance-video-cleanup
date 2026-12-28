@@ -1,9 +1,13 @@
 # Agent 任务索引
 
-先读 [操作边界](AGENTS.md)。按下表定位实现和测试，避免扫描私有数据。需求编号对应 [升级需求](docs/requirements.md)，表中列出的是当前代码入口。第一阶段已完成。跨批次保护依赖显式上下文表，SQLite 和全库自动发现仍在规划中。
+成长精选试点见 [姿态提取](vision/family_pose.swift)、[缓存](surveillance/chronocam/pose_cache.py)、[排序](surveillance/chronocam/highlights.py)、[画册](app/chronocam/family.html) 和 [测试](tests/unit/test_family_highlights.py)。
+
+先读 [操作边界](AGENTS.md)。按下表定位实现和测试，避免扫描私有数据。需求编号对应 [升级需求](docs/requirements.md)，表中列出的是当前代码入口。旧流程第一阶段已完成，V2.1 跨批次保护依赖显式上下文表。ChronoCam 独立管理只读录像库和事件副本，不改变原流程授权。
 
 | 任务 | 先读 | 关键位置与验证 |
 | --- | --- | --- |
+| ChronoCam 本机 MVP | [操作指南](docs/guides/chronocam.md) · [命令入口](surveillance/chronocam/__main__.py) · [安装](scripts/install_chronocam.py) · [演示](scripts/chronocam_demo.py) | [目录与时间](surveillance/chronocam/sources.py) · [检测和剪切](surveillance/chronocam/media.py) · [任务和报告](surveillance/chronocam/pipeline.py) · [SQLite 与事件](surveillance/chronocam/storage.py) · [性能](surveillance/chronocam/metrics.py) |
+| ChronoCam 复核与验证 | [服务](surveillance/chronocam/web.py) · [界面](app/chronocam/) | [单元](tests/unit/test_chronocam.py) · [集成](tests/integration/test_chronocam_pipeline.py) · `node --check app/chronocam/cam.js` |
 | 了解现状、启动服务 | [README](README.md) · [旧工具](docs/guides/legacy.md) | [Web 后端](app/server.py) 的 create_server、main |
 | 清单与时间整理 IDX | [分层抽样](surveillance/inventory/build_pilot_sample.py) · [时间归档](surveillance/inventory/classify_by_timestamp.py) | sample_scope、scan_scope、write_plan。只输出归档计划 |
 | 抽帧与运动 PERF、JOB | [共享抽帧](surveillance/video/video_io.py) · [运动预筛](surveillance/analysis/prefilter_low_motion.py) · [任务调度](surveillance/jobs/runner.py) · [区间引擎](surveillance/analysis/intervals.py) | sample_positions、sample_frames_with_report、TaskFrameCache、BoundedJobRunner、merged_intervals |
@@ -29,4 +33,12 @@
 
 ## 接手时的优先事项
 
-第一阶段回归见需求文档的验收记录。下一阶段先实现 IDX、JOB、PERF。保留缺证据禁止执行、冻结清单只用一次、真实操作单独授权等约束。不得用真实 NAS 做自动化写入测试。
+第一阶段回归见需求文档的验收记录。IDX、JOB、PERF 已有核心实现，接下来核查 [二阶段集成测试](tests/integration/test_stage2_pipeline.py) 覆盖的增量与替换情形，补齐 V2.1 全流程有界调度和中断基准。见[本次审查](docs/review-2026-12-28.md)。保留缺证据禁止执行、冻结清单只用一次、真实操作单独授权等约束。不得用真实 NAS 做自动化写入测试。
+
+- ChronoCam 自适应补帧与关键帧读取试验见 surveillance/chronocam/adaptive.py、indexed.py 和 tests/unit/test_adaptive.py。
+
+- NAS 独立分析见 [操作指南](docs/guides/nas.md)、[工作进程](surveillance/chronocam/nas.py)、[构建](nas/build.sh)、[启动](nas/chronocam.sh)和[回归测试](tests/unit/test_nas.py)。
+
+- 1.1 离线复核页与标注导出见 [review_panel.py](surveillance/chronocam/review_panel.py)，镜像打包见 [package.sh](nas/package.sh)。
+
+- 异常片保护逻辑见 analyze_v21.py 的 bound_errors、apply_event_buffers 及 tests/unit/test_analyze_v21.py。

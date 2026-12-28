@@ -6,6 +6,9 @@
 
 运行 `.venv/bin/python app/server.py`，按终端提示打开 127.0.0.1 的端口。基础查询使用 Python 标准库。可暂停、继续或停止任务，短暂断线后支持重新查询。大小、日期、旧录像、空文件与首尾帧相似度均为查询条件。首尾帧查询需要 ffmpeg 与 ffprobe。
 
+- 选择明确的本机目录，或通过挂载校验的已授权摄像头子目录。排除链接、回收站和元数据目录。读目录失败时任务报错，避免把未完成的盘点当作完整结果。
+- 页面使用异步 /api/analyze/start 和 /api/analyze/status。结果表和命中表各最多显示 5,000 条，统计仍覆盖已分析项。截断时请缩小范围重新分析。改变目录会清空旧结果，修改保护词、格式、归档粒度或新增首尾帧检测后需要重新扫描。
+- 预览、访达定位和外部播放只接收异步结果的 media_id。原始路径不能直接请求播放。任务被回收、文件被替换或挂载失效后需要重新扫描。旧同步查询仍可用于统计。
 - API 结果使用 `matches`、`match_reasons`、`match_count`、`match_size_gb` 取代原 candidates、candidate_reasons、candidate_count、candidate_size_gb。
 - /api/organize 只返回预演，/api/delete 不处理文件。页面已移除直接删除功能。
 - 旧查询无法判断人物、事件或五星资格。需要审核时使用 [V2.1](v21.md)，真实变更走 [冻结批次](batches.md)。

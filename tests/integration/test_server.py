@@ -536,32 +536,171 @@ assert.match(localizeServerError('outside authorized camera directories'), /outs
     subprocess.run(["node", "-e", script], check=True, timeout=10)
 
 
-def test_validate_volume_folder_allows_any_mounted_volume_but_rejects_unsafe_paths(tmp_path):
+def test_validate_volume_folder_requires_authorized_mount_and_rejects_links(tmp_path):
     import pytest
 
-    volumes = tmp_path / "Volumes"
-    share = volumes / "NAS_Share" / "监控视频" / "书房"
-    share.mkdir(parents=True)
-    assert server._validate_volume_folder(share, volumes_root=volumes) == share
-    assert server._validate_volume_folder(volumes / "NAS_Share", volumes_root=volumes) == volumes / "NAS_Share"
+    with patch.object(server, "source_root", side_effect=ValueError("unauthorized")) as validate:
+        with pytest.raises(ValueError, match="unauthorized"):
+            server.sanitize_folder("/Volumes/fake/test")
+        validate.assert_called_once_with(Path("/Volumes/fake/test"))
 
-    with pytest.raises(ValueError, match="具体目录"):
-        server._validate_volume_folder(volumes, volumes_root=volumes)
-
-    link_volume = volumes / "Macintosh HD"
-    link_volume.symlink_to(tmp_path)
-    with pytest.raises(ValueError, match="symlink"):
-        server._validate_volume_folder(link_volume, volumes_root=volumes)
-
+    share = tmp_path / "test"
+    share.mkdir()
     nested_link = share / "jump"
     nested_link.symlink_to(tmp_path)
     with pytest.raises(ValueError, match="symlink"):
-        server._validate_volume_folder(nested_link, volumes_root=volumes)
+        server.sanitize_folder(str(nested_link))
 
     regular_file = share / "clip.mp4"
     regular_file.write_bytes(b"0")
     with pytest.raises(ValueError, match="不是文件夹"):
-        server._validate_volume_folder(regular_file, volumes_root=volumes)
+        server.sanitize_folder(str(regular_file))
 
     with pytest.raises(ValueError, match="不允许扫描"):
         server.sanitize_folder(str(share / "#recycle"))
+
+
+def test_analyze_supports_gte_size_operator_and_returns_diagnostics(tmp_path):
+    small = tmp_path / "2024010100_small.mp4"
+    large = tmp_path / "2024010101_large.mp4"
+    protected_large = tmp_path / "alarm_2024010102_large.mp4"
+    small.write_bytes(b"x" * (1 * 1024 * 1024))
+    large.write_bytes(b"x" * (6 * 1024 * 1024))
+    protected_large.write_bytes(b"x" * (8 * 1024 * 1024))
+
+    status, result = post_preview(
+        "/api/analyze",
+        {"folder": str(tmp_path), "threshold_mb": 5.0, "size_operator": "gte", "use_size_filter": True},
+    )
+    assert status == 200
+    assert result["options"]["size_operator"] == "gte"
+    assert result["summary"]["video_count"] == 3
+    assert result["summary"]["match_count"] == 1
+    assert result["summary"]["protected_count"] == 1
+    assert Path(result["matches"][0]["path"]).name == "2024010101_large.mp4"
+    assert len(result["entries"]) == 3
+    assert result["diagnostics"]["size_min_mb"] == 1.0
+    assert result["diagnostics"]["size_max_mb"] == 8.0
+    assert result["diagnostics"]["protected_keyword_hits"]["alarm"] == 1
+
+    bad_status, bad_body = post_preview(
+        "/api/analyze",
+        {"folder": str(tmp_path), "threshold_mb": 5.0, "size_operator": "invalid"},
+    )
+    assert bad_status == 400
+    assert "大小比较方向无效" in bad_body["error"]
+
+
+@patch("app.server.sys.platform", "darwin")
+@patch("app.server.shutil.which", return_value="/usr/bin/osascript")
+@patch("app.server.subprocess.run")
+def test_choose_folder_reports_non_cancel_osascript_error(run_mock, _which_mock):
+    import pytest
+
+    run_mock.return_value = subprocess.CompletedProcess(
+        args=[],
+        returncode=1,
+        stdout="",
+        stderr="execution error: Not authorized to send Apple events (-1743)",
+    )
+    with pytest.raises(ValueError, match="无法打开目录选择器"):
+        choose_folder()
+
+
+def test_media_and_file_actions_validate_paths_and_support_range(tmp_path, monkeypatch):
+    import pytest
+    from urllib.parse import quote
+
+    clip = tmp_path / "2024010100_clip.mp4"
+    clip.write_bytes(b"0123456789abcdef")
+    txt = tmp_path / "notes.txt"
+    txt.write_text("secret", encoding="utf-8")
+
+    # Reject non-video extensions and symlinks
+    with pytest.raises(ValueError, match="视频文件"):
+        server._validate_video_file(str(txt))
+
+    link = tmp_path / "link.mp4"
+    link.symlink_to(clip)
+    with pytest.raises(ValueError, match="symlink|无效"):
+        server._validate_video_file(str(link))
+
+    alias = tmp_path / "alias.mp4"
+    alias.hardlink_to(clip)
+    with pytest.raises(ValueError, match="无效"):
+        server._validate_video_file(str(alias))
+    assert list(server.iter_videos(tmp_path)) == []
+    alias.unlink()
+
+    monkeypatch.setattr(server, "ANALYZE_JOBS", {"test": {
+        "job_id": "test", "folder": str(tmp_path), "control": "run", "started_at": time.monotonic(),
+    }})
+    server.run_analyze_job("test", tmp_path, 1.0, True, False, 2.0)
+    media_id = server.get_analyze_job("test")["result"]["entries"][0]["media_id"]
+
+    def get_media(query):
+        handler = object.__new__(server.AppHandler)
+        handler.path = "/api/media?" + query
+        handler.headers = {"Range": "bytes=4-9"}
+        handler.wfile = io.BytesIO()
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        handler.do_GET()
+        return handler.send_response.call_args.args[0], handler.wfile.getvalue()
+
+    assert get_media(f"path={quote(str(clip))}")[0] == 400
+    assert get_media(f"media_id={media_id}") == (206, b"456789")
+    with patch("app.server.sys.platform", "darwin"), patch(
+        "app.server.shutil.which", return_value="/usr/bin/open"
+    ), patch("app.server.subprocess.run") as run_mock:
+        for route in ("/api/reveal-file", "/api/open-file"):
+            assert post_preview(route, {"path": str(clip)})[0] == 400
+        run_mock.assert_not_called()
+        status, res = post_preview("/api/reveal-file", {"media_id": media_id})
+        assert status == 200 and res["revealed"] == str(clip.resolve())
+        assert run_mock.call_args.args[0][:2] == ["open", "-R"]
+        status, res = post_preview("/api/open-file", {"media_id": media_id})
+        assert status == 200 and res["opened"] == str(clip.resolve())
+        assert run_mock.call_args.args[0][:1] == ["open"]
+
+    clip.write_bytes(b"changed")
+    assert get_media(f"media_id={media_id}")[0] == 400
+    server.ANALYZE_JOBS.clear()
+    with pytest.raises(ValueError, match="过期"):
+        server._scanned_video(media_id)
+
+
+def test_truncated_results_retain_matches_and_full_totals(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "MAX_RESPONSE_ENTRIES", 1)
+    (tmp_path / "alarm.mp4").write_bytes(b"protected")
+    (tmp_path / "b.mp4").write_bytes(b"match")
+    (tmp_path / "c.mp4").write_bytes(b"match")
+    result = analyze_folder(tmp_path, threshold_mb=1)
+    assert result["entries_truncated"]
+    assert len(result["entries"]) == len(result["matches"]) == 1
+    assert result["entries"][0]["is_protected"] and result["matches"][0]["is_match"]
+    assert result["summary"]["match_count"] == 2
+    assert result["summary"]["video_count"] == 3
+
+
+def test_rejects_cross_site_requests():
+    handler = object.__new__(server.AppHandler)
+    handler.server = Mock(server_port=8765)
+    handler.send_error = Mock()
+    with patch("http.server.BaseHTTPRequestHandler.parse_request", return_value=True):
+        handler.headers = {"Host": "127.0.0.1:8765", "Origin": "http://localhost:9999"}
+        assert not handler.parse_request()
+        handler.headers = {"Host": "unexpected.invalid:8765"}
+        assert not handler.parse_request()
+        handler.headers = {"Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:8765"}
+        assert handler.parse_request()
+
+
+@unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg required")
+def test_playlist_disguised_as_video_is_protected(tmp_path):
+    path = tmp_path / "playlist.mp4"
+    path.write_text("ffconcat version 1.0\nfile other.mp4\n")
+    result = analyze_folder(tmp_path, threshold_mb=1, use_static_filter=True)
+    assert result["entries"][0]["is_protected"]
+    assert result["matches"] == []

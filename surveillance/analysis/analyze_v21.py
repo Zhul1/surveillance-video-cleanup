@@ -22,6 +22,7 @@ from surveillance.analysis.intervals import merged_intervals
 from surveillance.index.store import IndexStore, VideoSnapshot, compute_partial_digest
 import re
 import statistics
+import subprocess
 import time
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
@@ -523,6 +524,65 @@ def base_result(row: dict[str, str], as_of: dt.datetime, metrics: dict[str, obje
     return result
 
 
+def protected_duration(path: Path) -> int | None:
+    """Bound a failed clip for exclusion only. Never supply usable coverage."""
+    if path.suffix.lower() != ".mp4" or not 0 < path.stat().st_size <= 128 * 1024**2:
+        return None
+    try:
+        result = subprocess.run(
+            ["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+             "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2", "-select_streams", "v:0",
+             "-read_intervals", "%+#21601",
+             "-show_entries", "format=duration:stream=duration,start_time,nb_frames:packet=pts_time,duration_time",
+             "-of", "json", str(path)],
+            capture_output=True, timeout=30, check=True,
+        )
+        if result.stderr:
+            return None
+        data = json.loads(result.stdout)
+        stream = data["streams"][0]
+        packets = data["packets"]
+        # Cap ffprobe output even for an MP4 containing many tiny packets.
+        if not 0 < len(packets) == int(stream["nb_frames"]) <= 21600:
+            return None
+        start = float(stream["start_time"])
+        spans = [(float(p["pts_time"]), float(p["duration_time"])) for p in packets]
+        if not abs(start) <= 0.1 or not all(
+            -0.1 <= pts < 180 and 0 < length <= 180 and pts + length <= 180
+            for pts, length in spans
+        ):
+            return None
+        if abs(min(pts for pts, _ in spans) - start) > 0.1:
+            return None
+        times = [max(pts + length for pts, length in spans),
+                 float(stream["duration"]), float(data["format"]["duration"])]
+        if all(0 < t <= 180 for t in times) and max(times) - min(times) <= 0.25:
+            return math.ceil(max(times)) + 1
+    except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def bound_errors(results):
+    """Only known starts and independently verified durations can localize an error."""
+    for row in results:
+        if not row["error"] or not row["_start"]:
+            continue
+        path = validate_video_path(row["scope"], row["local_path"])
+        before = file_identity(path.stat())
+        if row.get("_identity", before) != before:
+            raise ValueError("source changed before duration check")
+        seconds = protected_duration(path)
+        if before != file_identity(path.stat()):
+            raise ValueError("source changed during duration check")
+        row["_identity"] = before
+        if seconds:
+            until = row["_start"] + dt.timedelta(seconds=seconds)
+            # A model failure can leave an independently measured video duration.
+            row["_protected_until"] = max(until, row["_end"] or until)
+            row["reasons"].append("verified_error_exclusion")
+
+
 def apply_event_buffers(results: list[dict[str, object]], minutes: int = 5) -> None:
     """One camera per scope. Index all supplied batches before exporting any."""
     if minutes < 5:
@@ -534,26 +594,40 @@ def apply_event_buffers(results: list[dict[str, object]], minutes: int = 5) -> N
     for rows in groups.values():
         intervals, events = [], []
         unknown_time = False
+        uncertain_from = None
         for row in rows:
             start, end = row["_start"], row["_end"]
+            if start and row["error"] and row.get("_protected_until", start) > start:
+                events.append((start - window, row["_protected_until"] + window))
+                continue
+            if start and row["error"]:
+                # Nothing following an unbounded clip is independently verifiable.
+                boundary = start - window
+                uncertain_from = min(uncertain_from or boundary, boundary)
+                continue
             if not start or not end:
                 unknown_time = True
                 continue
-            if row["permanent_protected"] or row["error"] or row["decision"] == "keep_uncertain":
+            if row["permanent_protected"] or row["decision"] == "keep_uncertain":
                 events.append((start - window, end + window))
-            if not row["error"] and "invalid_time_or_long_clip" not in row["reasons"]:
+            if "invalid_time_or_long_clip" not in row["reasons"]:
                 intervals.append((start, end))
         starts, ends = merged_intervals(intervals)
         event_starts, event_ends = merged_intervals(events)
         for row in rows:
             start, end = row["_start"], row["_end"]
             row.update(coverage_complete=False, coverage_issue="unknown_time")
+            if row["error"]:
+                row.update(coverage_issue="analysis_error")
+                continue
             if not start or not end:
                 continue
             i = bisect.bisect_right(starts, start) - 1
             if i >= 0 and ends[i] >= end:
                 row.update(coverage_start=starts[i].isoformat(), coverage_end=ends[i].isoformat())
-                if not unknown_time:
+                if not unknown_time and uncertain_from is not None and end >= uncertain_from:
+                    row.update(coverage_issue="unbounded_error")
+                elif not unknown_time:
                     complete = starts[i] <= start - window and ends[i] >= end + window
                     row.update(coverage_complete=complete, coverage_issue="" if complete else "timeline_gap")
             j = bisect.bisect_right(event_starts, end) - 1
@@ -988,6 +1062,7 @@ def analyze_batches(args, as_of):
         if args.person_model:
             refine_deep_people(results, args.person_model, args.workers, args.deep_person_samples,
                                args.deep_person_threshold)
+        bound_errors(results)
         for row in results:
             if "_identity" in row:
                 path = validate_video_path(row["scope"], row["local_path"])

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ChronoCam · 录像复核</title>
+<link rel="stylesheet" href="/cam.css">
+<script src="/cam.js" defer></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <svg width="34" height="34" viewBox="0 0 36 36" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round">
+    <path d="M3 13V8Q3 4 7 4H13M23 4H29Q33 4 33 8V13M33 23V28Q33 32 29 32H23M13 32H7Q3 32 3 28V23"/>
+    <circle cx="18" cy="18" r="9"/><path d="M18 13V18L22 20"/>
+  </svg>
+  <strong>ChronoCam</strong><span class="safety">本机分析 · 原片只读</span>
+</div></header>
+<main class="wrap">
+  <div class="row"><h1>录像复核</h1><span id="state" role="status">正在读取任务</span></div>
+  <progress id="progress" max="1" value="0" aria-label="处理进度"></progress>
+  <section id="stats" aria-label="任务概览">
+    <div>原片占用<b id="size">—</b></div><div>检测进度<b id="done">—</b></div>
+    <div>连续事件<b id="events">—</b></div><div>事件时长占比<b id="ratio">—</b></div>
+    <div>处理倍速<b id="speed">—</b></div><div>预计剩余<b id="eta">—</b></div>
+  </section>
+  <p id="warning" role="alert" hidden></p>
+  <div class="desk">
+    <section class="player" aria-label="原片预览">
+      <div class="screen"><video id="video" controls preload="metadata" playsinline></video>
+        <span id="empty">选择录像开始预览</span></div>
+      <div class="panel">
+        <div class="row"><h2 id="title">原片预览</h2><small id="codec"></small></div>
+        <p id="notes"></p>
+        <div class="row"><b>事件时间轴</b><small id="length"></small></div>
+        <div id="track"></div><div id="segments"></div>
+        <div class="buttons">
+          <button id="keep" class="primary" disabled>整段保留</button>
+          <button id="later" disabled>稍后复核</button>
+          <button id="undo" disabled>撤销标记</button>
+          <span id="feedback" role="status"></span>
+        </div>
+      </div>
+    </section>
+    <section class="library">
+      <div class="row head"><h2>录像列表</h2>
+        <select id="filter" aria-label="筛选录像">
+          <option value="all">全部录像</option><option value="events">有事件</option>
+          <option value="pending">未标记</option><option value="keep">整段保留</option>
+          <option value="later">稍后复核</option><option value="failed">检测异常</option>
+        </select>
+      </div>
+      <div id="files"></div>
+      <div class="row pager"><button id="prev">上一页</button><small id="page"></small><button id="next">下一页</button></div>
+    </section>
+  </div>
+  <footer id="metrics"></footer>
+</main>
+</body>
+</html>

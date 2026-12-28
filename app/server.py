@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import os
 import re
@@ -14,18 +15,18 @@ import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Callable, Iterable
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from surveillance.safety.paths import local_path
+from surveillance.safety.paths import local_path, source_root
 from surveillance.safety.policy import PROTECTED_KEYWORDS
 
 
@@ -58,6 +59,12 @@ VIDEO_EXTENSIONS = {
 }
 RECYCLE_DIR_NAME = ".nas-video-cleanup-trash"
 IGNORE_DIR_NAMES = {"@eadir", "#recycle", RECYCLE_DIR_NAME}
+# Allow camera containers only. A renamed playlist must not open other files.
+MEDIA_INPUT = [
+    "-protocol_whitelist", "file,pipe",
+    "-format_whitelist", "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpegts,h264,hevc,"
+                         "asf,flv,mjpeg,mpeg,mpegvideo,dhav",
+]
 STATIC_FRAME_WIDTH = 96
 STATIC_FRAME_HEIGHT = 54
 DATE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
@@ -89,6 +96,8 @@ DEVICE_SIGNATURES = {
     "Wyze": ["wyze"],
 }
 ORGANIZE_GRANULARITIES = {"day", "month"}
+SIZE_OPERATORS = {"lte", "gte"}
+MAX_RESPONSE_ENTRIES = 5000
 ANALYZE_JOBS: dict[str, dict] = {}
 ANALYZE_JOBS_LOCK = threading.Lock()
 # Keep finished analysis jobs (including their sometimes large candidate
@@ -96,9 +105,11 @@ ANALYZE_JOBS_LOCK = threading.Lock()
 MAX_ANALYZE_JOBS = 20
 
 
+
 @dataclass(frozen=True)
 class CleanupOptions:
     threshold_mb: float = 1.0
+    size_operator: str = "lte"
     use_size_filter: bool = True
     use_empty_filter: bool = True
     use_retention_filter: bool = False
@@ -131,6 +142,8 @@ class VideoEntry:
     match_reasons: list[str]
     static_score: float | None
     static_checked: bool
+    age_seconds: float = 0.0
+    snapshot: tuple[int, ...] = ()
 
 
 def json_response(handler: BaseHTTPRequestHandler, payload: dict, status: HTTPStatus = HTTPStatus.OK) -> None:
@@ -143,34 +156,6 @@ def json_response(handler: BaseHTTPRequestHandler, payload: dict, status: HTTPSt
     handler.wfile.write(body)
 
 
-def _validate_volume_folder(path: Path, volumes_root: Path = Path("/Volumes")) -> Path:
-    rel_parts = path.relative_to(volumes_root).parts
-    if not rel_parts:
-        raise ValueError("请选择 /Volumes 下的具体目录")
-    mount_root = volumes_root / rel_parts[0]
-    try:
-        mount_info = mount_root.lstat()
-    except FileNotFoundError as exc:
-        raise ValueError("文件夹不存在") from exc
-    if stat.S_ISLNK(mount_info.st_mode):
-        raise ValueError("symlink or unexpected mount in path")
-    if not stat.S_ISDIR(mount_info.st_mode):
-        raise ValueError("输入路径不是文件夹")
-    device = mount_info.st_dev
-    current = mount_root
-    for part in rel_parts[1:]:
-        current /= part
-        try:
-            info = current.lstat()
-        except FileNotFoundError as exc:
-            raise ValueError("文件夹不存在") from exc
-        if stat.S_ISLNK(info.st_mode) or info.st_dev != device:
-            raise ValueError("symlink or unexpected mount in path")
-    if not path.is_dir():
-        raise ValueError("输入路径不是文件夹")
-    return path
-
-
 def sanitize_folder(raw_path: str) -> Path:
     if not isinstance(raw_path, str) or not raw_path:
         raise ValueError("请输入文件夹路径")
@@ -178,8 +163,9 @@ def sanitize_folder(raw_path: str) -> Path:
     if ".." in path.parts or any(part.casefold() in IGNORE_DIR_NAMES for part in path.parts):
         raise ValueError("此目录不允许扫描")
     if path.is_relative_to("/Volumes"):
-        return _validate_volume_folder(path)
-    path = local_path(path)
+        source_root(path)
+    else:
+        path = local_path(path)
     if not path.exists():
         raise ValueError("文件夹不存在")
     if not path.is_dir():
@@ -201,9 +187,82 @@ def choose_folder() -> dict:
         timeout=600,
     )
     if proc.returncode != 0:
-        raise ValueError("已取消选择目录")
+        stderr = (proc.stderr or "").strip()
+        if "-128" in stderr or "User canceled" in stderr or not stderr:
+            raise ValueError("已取消选择目录")
+        raise ValueError(f"无法打开目录选择器: {stderr}")
     folder = sanitize_folder(proc.stdout.strip())
     return {"folder": str(folder)}
+
+
+def _validate_video_file(raw_path: str) -> Path:
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError("请提供视频文件路径")
+    path = Path(raw_path).expanduser().absolute()
+    if ".." in path.parts or any(part.casefold() in IGNORE_DIR_NAMES for part in path.parts):
+        raise ValueError("此路径不允许访问")
+    if path.suffix.lower() not in VIDEO_EXTENSIONS:
+        raise ValueError("仅支持访问视频文件")
+    path = sanitize_folder(str(path.parent)) / path.name
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_dev != path.parent.stat().st_dev:
+        raise ValueError("无效的视频文件")
+    return path
+
+
+def _snapshot(info: os.stat_result) -> tuple[int, ...]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_nlink
+
+
+def _scanned_video(media_id: str) -> tuple[Path, tuple[int, ...]]:
+    """Only a retained job can resolve a browser reference to a source file."""
+    if not isinstance(media_id, str):
+        raise ValueError("视频引用无效")
+    job_id, _, key = media_id.partition(".")
+    with ANALYZE_JOBS_LOCK:
+        job = ANALYZE_JOBS.get(job_id)
+        record = job and job.get("media", {}).get(key)
+    if not record:
+        raise ValueError("视频未扫描或任务已过期，请重新分析")
+    path, expected = record
+    if not path.is_relative_to(job["folder"]):
+        raise ValueError("视频超出扫描范围")
+    path = _validate_video_file(str(path))
+    if _snapshot(path.lstat()) != expected:
+        raise ValueError("视频已变化，请重新分析")
+    return path, expected
+
+
+def reveal_file(media_id: str) -> dict:
+    file_path, _ = _scanned_video(media_id)
+    if sys.platform == "darwin":
+        command = ["open", "-R", str(file_path)]
+    elif sys.platform.startswith("linux"):
+        command = ["xdg-open", str(file_path.parent)]
+    elif sys.platform.startswith("win"):
+        command = ["explorer", "/select,", str(file_path)]
+    else:
+        raise ValueError("当前系统不支持定位文件")
+    if shutil.which(command[0]) is None:
+        raise ValueError(f"找不到 {command[0]}，无法定位文件")
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    return {"revealed": str(file_path)}
+
+
+def open_video_file(media_id: str) -> dict:
+    file_path, _ = _scanned_video(media_id)
+    if sys.platform == "darwin":
+        command = ["open", str(file_path)]
+    elif sys.platform.startswith("linux"):
+        command = ["xdg-open", str(file_path)]
+    elif sys.platform.startswith("win"):
+        command = ["explorer", str(file_path)]
+    else:
+        raise ValueError("当前系统不支持打开文件")
+    if shutil.which(command[0]) is None:
+        raise ValueError(f"找不到 {command[0]}，无法打开文件")
+    subprocess.run(command, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    return {"opened": str(file_path)}
 
 
 def open_folder(raw_path: str) -> dict:
@@ -238,7 +297,7 @@ def normalize_extensions(raw_extensions: object | None = None) -> set[str]:
             continue
         if not item.startswith("."):
             item = f".{item}"
-        if not re.fullmatch(r"\.[a-z0-9]+", item):
+        if item not in VIDEO_EXTENSIONS:
             raise ValueError(f"视频格式无效: {chunk}")
         extensions.add(item)
     if not extensions:
@@ -284,25 +343,33 @@ def iter_videos(
     if base_dir.is_symlink() or any(part.casefold() in IGNORE_DIR_NAMES for part in base_dir.parts):
         raise ValueError("此目录不允许扫描")
     device = base_dir.stat().st_dev
-    for root, dirnames, filenames in os.walk(base_dir):
+    stack = [base_dir]
+    checked = 0
+    while stack:
         if should_stop and should_stop():
             return
-        root_path = Path(root)
-        dirnames[:] = [
-            name for name in dirnames
-            if name.casefold() not in IGNORE_DIR_NAMES
-            and not (root_path / name).is_symlink()
-            and (root_path / name).stat().st_dev == device
-        ]
-        for index, filename in enumerate(filenames):
-            if should_stop and index % 50 == 0 and should_stop():
-                return
-            path = root_path / filename
-            if path.suffix.lower() not in allowed_extensions or path.is_symlink():
-                continue
-            info = path.stat()
-            if info.st_dev == device and info.st_nlink == 1 and stat.S_ISREG(info.st_mode):
-                yield path
+        current_dir = stack.pop()
+        # Recheck pending directories after collection. Never report incomplete
+        # scans as successful when a drive disconnects or access is denied.
+        # /var and /private/var can name the same local macOS directory.
+        if sanitize_folder(str(current_dir)).stat().st_dev != device:
+            raise ValueError("扫描目录已变化")
+        with os.scandir(current_dir) as it:
+            subdirs: list[Path] = []
+            for entry in it:
+                checked += 1
+                if should_stop and checked % 50 == 0 and should_stop():
+                    return
+                if entry.name.casefold() in IGNORE_DIR_NAMES:
+                    continue
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.stat(follow_symlinks=False).st_dev == device:
+                        subdirs.append(Path(entry.path))
+                elif Path(entry.name).suffix.casefold() in allowed_extensions:
+                    info = entry.stat(follow_symlinks=False)
+                    if info.st_dev == device and info.st_nlink == 1 and stat.S_ISREG(info.st_mode):
+                        yield Path(entry.path)
+            stack.extend(sorted(subdirs, reverse=True))
 
 
 def parse_datetime_from_text(text: str) -> datetime | None:
@@ -327,13 +394,13 @@ def parse_datetime_from_text(text: str) -> datetime | None:
     return None
 
 
-def infer_date_from_path(path: Path) -> datetime:
+def infer_date_from_path(path: Path, mtime: float | None = None) -> datetime:
     candidates = [path.name, *path.parts[::-1], path.as_posix()]
     for chunk in candidates:
         parsed = parse_datetime_from_text(chunk)
         if parsed is not None:
             return parsed
-    return datetime.fromtimestamp(path.stat().st_mtime)
+    return datetime.fromtimestamp(path.stat().st_mtime if mtime is None else mtime)
 
 
 def destination_folder_for(base_dir: Path, dt: datetime, granularity: str = "day") -> Path:
@@ -424,6 +491,7 @@ def probe_duration(path: Path) -> float | None:
     proc = run_job_subprocess(
         [
             "ffprobe",
+            *MEDIA_INPUT,
             "-v",
             "error",
             "-show_entries",
@@ -448,6 +516,7 @@ def probe_frame_count(path: Path) -> int | None:
     proc = run_job_subprocess(
         [
             "ffprobe",
+            *MEDIA_INPUT,
             "-v",
             "error",
             "-select_streams",
@@ -496,6 +565,8 @@ def read_video_frame_at_time(path: Path, seconds: float) -> bytes | None:
     return read_frame_from_command(
         [
             "ffmpeg",
+            "-nostdin",
+            *MEDIA_INPUT,
             "-v",
             "error",
             "-ss",
@@ -517,6 +588,8 @@ def read_video_frame_by_number(path: Path, frame_number: int) -> bytes | None:
     return read_frame_from_command(
         [
             "ffmpeg",
+            "-nostdin",
+            *MEDIA_INPUT,
             "-v",
             "error",
             "-i",
@@ -536,15 +609,46 @@ def read_video_frame(path: Path, seconds: float) -> bytes | None:
     return read_video_frame_at_time(path, seconds)
 
 
-def read_first_last_frames(path: Path) -> tuple[bytes | None, bytes | None]:
-    frame_count = probe_frame_count(path)
-    if frame_count is not None:
-        return read_video_frame_by_number(path, 0), read_video_frame_by_number(path, frame_count - 1)
+def read_last_video_frame(path: Path) -> bytes | None:
+    expected_size = STATIC_FRAME_WIDTH * STATIC_FRAME_HEIGHT * 3
+    proc = run_job_subprocess(
+        [
+            "ffmpeg",
+            "-nostdin",
+            *MEDIA_INPUT,
+            "-v",
+            "error",
+            "-sseof",
+            "-1.0",
+            "-i",
+            str(path),
+            "-vf",
+            frame_filter(),
+            "-f",
+            "rawvideo",
+            "pipe:1",
+        ],
+        timeout=20,
+    )
+    if proc.returncode == 0 and len(proc.stdout) >= expected_size:
+        remainder = len(proc.stdout) % expected_size
+        end = len(proc.stdout) - remainder
+        if end >= expected_size:
+            return proc.stdout[end - expected_size : end]
+    return None
 
+
+def read_first_last_frames(path: Path) -> tuple[bytes | None, bytes | None]:
+    first = read_video_frame_at_time(path, 0.0)
+    if first is None:
+        return None, None
+    last = read_last_video_frame(path)
+    if last is not None:
+        return first, last
     duration = probe_duration(path)
     if duration is None:
-        return None, None
-    return read_video_frame_at_time(path, 0.0), read_video_frame_at_time(path, max(0.0, duration - 0.5))
+        return first, None
+    return first, read_video_frame_at_time(path, max(0.0, duration - 0.5))
 
 
 def mean_abs_difference(left: bytes, right: bytes) -> float:
@@ -586,11 +690,16 @@ def build_entry(
             static_threshold=static_threshold,
         )
     threshold_bytes = int(options.threshold_mb * 1024 * 1024)
+    size_operator = options.size_operator if options.size_operator in SIZE_OPERATORS else "lte"
     use_size_filter = options.use_size_filter
     use_static_filter = options.use_static_filter
     static_threshold = options.static_threshold
-    stat = path.stat()
-    dt = infer_date_from_path(path)
+    if not path.is_relative_to(base_dir):
+        raise ValueError("视频超出扫描范围")
+    stat_info = path.lstat()
+    if not stat.S_ISREG(stat_info.st_mode) or stat_info.st_nlink != 1:
+        raise ValueError("视频已变化，请重新分析")
+    dt = infer_date_from_path(path, stat_info.st_mtime)
     target_dir = destination_folder_for(base_dir, dt, options.organize_granularity)
     # The preview compares names only. Never traverse a proposed target.
     needs_organize = path.parent != target_dir
@@ -598,17 +707,24 @@ def build_entry(
     protect_reasons = protection_reasons_for(path, options.protected_keywords or [])
     static_score = None
     static_checked = False
-    if options.use_empty_filter and stat.st_size == 0:
+    if options.use_empty_filter and stat_info.st_size == 0:
         match_reasons.append("empty")
-    if use_size_filter and stat.st_size > 0 and stat.st_size <= threshold_bytes:
-        match_reasons.append("size")
-    if options.use_retention_filter:
-        cutoff = datetime.now() - timedelta(days=options.retention_days)
-        if datetime.fromtimestamp(stat.st_mtime) < cutoff:
-            match_reasons.append("old")
+    if use_size_filter and stat_info.st_size > 0:
+        if size_operator == "gte":
+            if stat_info.st_size >= threshold_bytes:
+                match_reasons.append("size")
+        else:
+            if stat_info.st_size <= threshold_bytes:
+                match_reasons.append("size")
+    age_seconds = (datetime.now() - datetime.fromtimestamp(stat_info.st_mtime)).total_seconds()
+    if options.use_retention_filter and age_seconds > options.retention_days * 86400:
+        match_reasons.append("old")
     if use_static_filter and not protect_reasons:
         static_checked = True
+        _validate_video_file(str(path))
         static_score = static_frame_score(path)
+        if static_score is None:
+            protect_reasons.append("读帧失败")
         if static_score is not None and static_score <= static_threshold:
             match_reasons.append("static")
     if protect_reasons:
@@ -616,12 +732,12 @@ def build_entry(
 
     return VideoEntry(
         path=str(path),
-        size_bytes=stat.st_size,
-        size_mb=round(stat.st_size / (1024 * 1024), 3),
+        size_bytes=stat_info.st_size,
+        size_mb=round(stat_info.st_size / (1024 * 1024), 3),
         extension=path.suffix.lower(),
         device_hint=device_hint_for(path),
-        age_days=age_days_for(stat.st_mtime),
-        modified_at=datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+        age_days=age_days_for(stat_info.st_mtime),
+        modified_at=datetime.fromtimestamp(stat_info.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
         inferred_date=dt.strftime("%Y-%m-%d"),
         year=dt.strftime("%Y"),
         month=dt.strftime("%Y%m"),
@@ -632,8 +748,10 @@ def build_entry(
         protect_reasons=protect_reasons,
         is_match=bool(match_reasons),
         match_reasons=match_reasons,
-        static_score=round(static_score, 3) if static_score is not None else None,
+        static_score=static_score,
         static_checked=static_checked,
+        age_seconds=age_seconds,
+        snapshot=_snapshot(stat_info),
     )
 
 
@@ -649,9 +767,13 @@ def analyze_folder(
     protected_keywords: list[str] | None = None,
     extensions: set[str] | None = None,
     organize_granularity: str = "day",
+    size_operator: str = "lte",
 ) -> dict:
+    if size_operator not in SIZE_OPERATORS:
+        raise ValueError("大小比较方向无效")
     options = default_cleanup_options(
         threshold_mb=threshold_mb,
+        size_operator=size_operator,
         use_size_filter=use_size_filter,
         use_empty_filter=use_empty_filter,
         use_retention_filter=use_retention_filter,
@@ -720,13 +842,95 @@ def analyze_entries(
     return entries
 
 
+def _compute_diagnostics(entries: list[VideoEntry]) -> dict:
+    if not entries:
+        return {
+            "size_min_mb": 0.0,
+            "size_median_mb": 0.0,
+            "size_max_mb": 0.0,
+            "size_total_mb": 0.0,
+            "unmatched_count": 0,
+            "protected_keyword_hits": {},
+            "size_buckets": [],
+        }
+    sizes_mb = sorted(entry.size_bytes / (1024 * 1024) for entry in entries)
+    mid = len(sizes_mb) // 2
+    median_mb = sizes_mb[mid] if len(sizes_mb) % 2 == 1 else (sizes_mb[mid - 1] + sizes_mb[mid]) / 2.0
+    keyword_hits: dict[str, int] = {}
+    unmatched = 0
+    buckets = [
+        {"key": "empty", "label": "0 B", "count": 0},
+        {"key": "under_1", "label": "< 1 MB", "count": 0},
+        {"key": "1_to_5", "label": "1–5 MB", "count": 0},
+        {"key": "5_to_20", "label": "5–20 MB", "count": 0},
+        {"key": "20_to_100", "label": "20–100 MB", "count": 0},
+        {"key": "over_100", "label": "≥ 100 MB", "count": 0},
+    ]
+    for entry in entries:
+        if entry.is_protected:
+            for kw in entry.protect_reasons:
+                keyword_hits[kw] = keyword_hits.get(kw, 0) + 1
+        elif not entry.is_match:
+            unmatched += 1
+        mb = entry.size_bytes / (1024 * 1024)
+        if entry.size_bytes == 0:
+            buckets[0]["count"] += 1
+        elif mb < 1.0:
+            buckets[1]["count"] += 1
+        elif mb < 5.0:
+            buckets[2]["count"] += 1
+        elif mb < 20.0:
+            buckets[3]["count"] += 1
+        elif mb < 100.0:
+            buckets[4]["count"] += 1
+        else:
+            buckets[5]["count"] += 1
+    sorted_hits = dict(sorted(keyword_hits.items(), key=lambda kv: (-kv[1], kv[0])))
+    return {
+        "size_min_mb": round(sizes_mb[0], 2),
+        "size_median_mb": round(median_mb, 2),
+        "size_max_mb": round(sizes_mb[-1], 2),
+        "size_total_mb": round(sum(sizes_mb), 2),
+        "unmatched_count": unmatched,
+        "protected_keyword_hits": sorted_hits,
+        "size_buckets": [b for b in buckets if b["count"] > 0],
+    }
+
+
 def format_analysis_result(
     base_dir: Path,
     options: CleanupOptions,
     entries: list[VideoEntry],
     total_video_count: int | None = None,
 ) -> dict:
-    matches = [asdict(entry) for entry in entries if entry.is_match]
+    job_id = getattr(CURRENT_ANALYZE_JOB_ID, "job_id", None)
+    media = {}
+
+    def serialize(entry: VideoEntry, index: int) -> dict:
+        row = asdict(entry)
+        snapshot = row.pop("snapshot")
+        if job_id:
+            media[str(index)] = (Path(entry.path), snapshot)
+            row["media_id"] = f"{job_id}.{index}"
+        return row
+
+    matches = []
+    serialized_entries = []
+    match_count = match_bytes = 0
+    for index, entry in enumerate(entries):
+        if entry.is_match:
+            match_count += 1
+            match_bytes += entry.size_bytes
+        if index < MAX_RESPONSE_ENTRIES:
+            row = serialize(entry, index)
+            serialized_entries.append(row)
+            if entry.is_match:
+                matches.append(row)
+        elif entry.is_match and len(matches) < MAX_RESPONSE_ENTRIES:
+            matches.append(serialize(entry, index))
+    if job_id:
+        update_analyze_job(job_id, media=media)
+    entries_truncated = len(entries) > MAX_RESPONSE_ENTRIES
     organize_count = sum(1 for entry in entries if entry.needs_organize and not entry.is_protected)
     protected_count = sum(1 for entry in entries if entry.is_protected)
     total_size = sum(entry.size_bytes for entry in entries)
@@ -741,6 +945,7 @@ def format_analysis_result(
         "folder": str(base_dir),
         "options": {
             "threshold_mb": options.threshold_mb,
+            "size_operator": options.size_operator,
             "use_size_filter": options.use_size_filter,
             "use_empty_filter": options.use_empty_filter,
             "use_retention_filter": options.use_retention_filter,
@@ -752,28 +957,32 @@ def format_analysis_result(
             "organize_granularity": options.organize_granularity,
         },
         "threshold_mb": options.threshold_mb,
+        "size_operator": options.size_operator,
         "use_size_filter": options.use_size_filter,
         "use_static_filter": options.use_static_filter,
         "static_threshold": options.static_threshold,
         "summary": {
             "video_count": video_count,
             "analyzed_count": len(entries),
-            "match_count": len(matches),
+            "match_count": match_count,
             "organize_count": organize_count,
             "protected_count": protected_count,
             "total_size_gb": round(total_size / (1024 * 1024 * 1024), 2),
-            "match_size_gb": round(sum(item["size_bytes"] for item in matches) / (1024 * 1024 * 1024), 2),
+            "match_size_gb": round(match_bytes / (1024 * 1024 * 1024), 2),
             "reason_counts": reason_counts,
             "extension_counts": dict(sorted(extension_counts.items())),
         },
+        "diagnostics": _compute_diagnostics(entries),
         "matches": matches,
+        "entries": serialized_entries,
+        "entries_truncated": entries_truncated,
         "dry_run": True,
         "executable": False,
     }
 
 
 def job_payload(job: dict) -> dict:
-    elapsed = round(time.monotonic() - job["started_at"], 1)
+    elapsed = round((job.get("finished_at") or time.monotonic()) - job["started_at"], 1)
     total = job.get("total", 0)
     processed = job.get("processed", 0)
     return {
@@ -785,6 +994,7 @@ def job_payload(job: dict) -> dict:
         "total": total,
         "remaining": max(total - processed, 0),
         "match_count": job.get("match_count", 0),
+        "protected_count": job.get("protected_count", 0),
         "current_path": job.get("current_path", ""),
         "elapsed_seconds": elapsed,
         "error": job.get("error", ""),
@@ -832,7 +1042,7 @@ def control_analyze_job(job_id: str, action: str) -> dict:
         job = ANALYZE_JOBS.get(job_id)
         if not job:
             raise ValueError("分析任务不存在")
-        if job["state"] in {"done", "error", "stopped"}:
+        if job["state"] in {"done", "error", "stopping", "stopped"}:
             return job_payload(job)
         if action == "pause":
             job["control"] = "pause"
@@ -949,6 +1159,8 @@ def run_analyze_job(
                     job["current_path"] = str(path)
                     if entry.is_match:
                         job["match_count"] = job.get("match_count", 0) + 1
+                    if entry.is_protected:
+                        job["protected_count"] = job.get("protected_count", 0) + 1
         entries.sort(key=lambda item: item.path)
         result = format_analysis_result(
             base_dir,
@@ -960,6 +1172,7 @@ def run_analyze_job(
             update_analyze_job(
                 job_id,
                 state="stopped",
+                total=len(video_paths),
                 phase="stopped",
                 current_path="",
                 match_count=result["summary"]["match_count"],
@@ -1030,6 +1243,7 @@ def start_analyze_job(
 def parse_analyze_payload(payload: dict) -> tuple[Path, CleanupOptions]:
     base_dir = sanitize_folder(payload.get("folder", ""))
     threshold_mb = float(payload.get("threshold_mb", 1.0))
+    size_operator = str(payload.get("size_operator", "lte")).strip().lower()
     use_size_filter = bool(payload.get("use_size_filter", True))
     use_empty_filter = bool(payload.get("use_empty_filter", True))
     use_retention_filter = bool(payload.get("use_retention_filter", False))
@@ -1039,16 +1253,19 @@ def parse_analyze_payload(payload: dict) -> tuple[Path, CleanupOptions]:
     protected_keywords = normalize_keywords(payload.get("protected_keywords"))
     extensions = normalize_extensions(payload.get("extensions"))
     organize_granularity = str(payload.get("organize_granularity", "day"))
-    if threshold_mb <= 0:
+    if not math.isfinite(threshold_mb * 1024 * 1024) or threshold_mb <= 0:
         raise ValueError("阈值必须大于 0")
+    if size_operator not in SIZE_OPERATORS:
+        raise ValueError("大小比较方向无效")
     if retention_days <= 0:
         raise ValueError("保留天数必须大于 0")
-    if static_threshold < 0:
+    if not math.isfinite(static_threshold) or static_threshold < 0:
         raise ValueError("静态差异阈值不能小于 0")
     if organize_granularity not in ORGANIZE_GRANULARITIES:
         raise ValueError("整理粒度无效")
     return base_dir, CleanupOptions(
         threshold_mb=threshold_mb,
+        size_operator=size_operator,
         use_size_filter=use_size_filter,
         use_empty_filter=use_empty_filter,
         use_retention_filter=use_retention_filter,
@@ -1118,10 +1335,42 @@ def delete_selected(base_dir: Path, paths: list[str], mode: str) -> dict:
 
 
 class AppHandler(BaseHTTPRequestHandler):
+    def parse_request(self) -> bool:
+        if not super().parse_request():
+            return False
+        host = self.headers.get("Host")
+        port = self.server.server_port
+        origin = self.headers.get("Origin")
+        if (host not in (f"127.0.0.1:{port}", f"localhost:{port}")
+                or (origin and origin != f"http://{host}")
+                or self.headers.get("Sec-Fetch-Site") == "cross-site"):
+            self.send_error(HTTPStatus.FORBIDDEN)
+            return False
+        return True
+
+    def end_headers(self):
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        super().end_headers()
+
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/favicon.ico":
+            self.send_response(HTTPStatus.NO_CONTENT)
+            self.end_headers()
+            return
         if parsed.path == "/api/health":
             json_response(self, {"ok": True})
+            return
+        if parsed.path == "/api/media":
+            params = parse_qs(parsed.query)
+            try:
+                file_path, snapshot = _scanned_video((params.get("media_id") or [""])[0])
+                self.serve_media(file_path, snapshot)
+            except (OSError, ValueError) as exc:
+                json_response(self, {"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+                return
             return
         self.serve_static(parsed.path)
 
@@ -1129,8 +1378,10 @@ class AppHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         try:
             length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 8 * 1024 * 1024:
+                raise ValueError("invalid request size")
             payload = json.loads(self.rfile.read(length) or b"{}")
-        except json.JSONDecodeError:
+        except ValueError:
             json_response(self, {"error": "请求数据不是合法 JSON"}, HTTPStatus.BAD_REQUEST)
             return
 
@@ -1189,6 +1440,14 @@ class AppHandler(BaseHTTPRequestHandler):
                 json_response(self, open_folder(payload.get("folder", "")))
                 return
 
+            if parsed.path == "/api/reveal-file":
+                json_response(self, reveal_file(payload.get("media_id", "")))
+                return
+
+            if parsed.path == "/api/open-file":
+                json_response(self, open_video_file(payload.get("media_id", "")))
+                return
+
             if parsed.path == "/api/organize":
                 base_dir = sanitize_folder(payload.get("folder", ""))
                 granularity = str(payload.get("organize_granularity", "day"))
@@ -1207,7 +1466,7 @@ class AppHandler(BaseHTTPRequestHandler):
                     raise ValueError("删除模式无效")
                 json_response(self, delete_selected(base_dir, paths, mode))
                 return
-        except ValueError as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             json_response(self, {"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             return
         except Exception as exc:  # pragma: no cover
@@ -1215,6 +1474,65 @@ class AppHandler(BaseHTTPRequestHandler):
             return
 
         json_response(self, {"error": "未找到接口"}, HTTPStatus.NOT_FOUND)
+
+    def serve_media(self, file_path: Path, snapshot: tuple[int, ...]) -> None:
+        fd = os.open(file_path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or _snapshot(info) != snapshot:
+                raise ValueError("视频已变化，请重新分析")
+            self._stream_media(stream, file_path, info.st_size)
+
+    def _stream_media(self, stream, file_path: Path, file_size: int) -> None:
+        mime_type, _ = mimetypes.guess_type(str(file_path))
+        content_type = mime_type or "application/octet-stream"
+        range_header = self.headers.get("Range")
+        start = 0
+        end = file_size - 1
+        status = HTTPStatus.OK
+        if range_header and range_header.startswith("bytes=") and file_size > 0:
+            range_spec = range_header[6:].split(",", 1)[0].strip()
+            if "-" in range_spec:
+                start_str, end_str = range_spec.split("-", 1)
+                try:
+                    if start_str == "":
+                        suffix_len = int(end_str)
+                        start = max(0, file_size - suffix_len)
+                    else:
+                        start = int(start_str)
+                        if end_str:
+                            end = min(file_size - 1, int(end_str))
+                except ValueError:
+                    start, end = 0, file_size - 1
+                if start < 0 or start >= file_size or start > end:
+                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.end_headers()
+                    return
+                status = HTTPStatus.PARTIAL_CONTENT
+
+        length = max(0, end - start + 1) if file_size > 0 else 0
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        self.send_header("Cache-Control", "no-store")
+        if status == HTTPStatus.PARTIAL_CONTENT:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+        self.end_headers()
+        if length == 0:
+            return
+        try:
+            stream.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = stream.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
     def serve_static(self, raw_path: str) -> None:
         path = raw_path or "/"
@@ -1238,7 +1556,8 @@ class AppHandler(BaseHTTPRequestHandler):
         self.wfile.write(content)
 
     def log_message(self, format: str, *args) -> None:
-        sys.stdout.write("%s - - [%s] %s\n" % (self.address_string(), self.log_date_time_string(), format % args))
+        # Query strings may contain private paths or media references.
+        return
 
 
 def create_server(port: int, max_attempts: int = 20) -> ThreadingHTTPServer:
